@@ -30,7 +30,8 @@
 import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import Terminal from './Terminal.vue'
 import { openTerminalWS, type TermHandle, type WSWrapper } from '../utils/ws'
-import { getSession, createSession, isCredentialError } from '../utils/api'
+import { probeSession, APIError, createSession, isCredentialError } from '../utils/api'
+import type { SessionResolution } from '../utils/session-channel'
 import { t } from '../utils/i18n'
 import { logger } from '../utils/logger'
 
@@ -67,31 +68,40 @@ const overlayMessage = ref('')
 
 let wsWrapper: WSWrapper | null = null
 
-// resolveSession 确认绑定会话仍然存活。会话已销毁/消失时(空闲淘汰、
-// 其他设备销毁、进程退出)用主机记录直接重建同 id 会话(服务端按记录的
-// spec 复活,run_count+1)。重建缺少凭据 → 上报上层弹凭据框。
-const resolveSession = async (): Promise<string | null> => {
-    const session = await getSession(props.sessionId)
-    if (session && session.state !== 'destroyed' && !session.exited) {
-        return session.id
-    }
+// resolveSession 确认绑定会话是否仍在,返回三态结果(见 SessionResolution):
+//   alive       —— 直接附着
+//   gone        —— 用主机记录重建同 id 会话;重建被明确拒绝才算消失
+//   unreachable —— 探测本身失败(断网/服务重启中):会话状态未知,退避重试
+const resolveSession = async (): Promise<SessionResolution> => {
+    const probe = await probeSession(props.sessionId)
+    if (probe.kind === 'alive') return { kind: 'alive', id: probe.session.id }
+    if (probe.kind === 'unreachable') return { kind: 'unreachable' }
     return rebuildSession()
 }
 
-async function rebuildSession(): Promise<string | null> {
+// rebuildSession:凭主机记录重建同 id 会话(服务端按记录的 spec 复活,
+// run_count+1)。失败要分两类:服务端给出错误响应(命令非法等)说明复活
+// 确实不可行 → gone;连不上服务端 → unreachable,会话本身可能还在,
+// 不能判死。重建缺少凭据 → 上报上层弹凭据框。
+async function rebuildSession(): Promise<SessionResolution> {
     logger.info('attach', 'session %s gone, rebuilding on host %s', props.sessionId, props.hostId)
     try {
         const s = await createSession({ host_id: props.hostId, id: props.sessionId })
         logger.info('attach', 'session rebuilt: %s', s.id)
-        return s.id
+        return { kind: 'alive', id: s.id }
     } catch (err) {
         if (isCredentialError(err)) {
             const message = err instanceof Error ? err.message : String(err)
             emit('credential-required', message)
-            return null
+            // 凭据确认后由上层 reattach 重试;这里不排重试,也不显示终态。
+            return { kind: 'gone' }
+        }
+        if (!(err instanceof APIError)) {
+            logger.warn('attach', 'rebuild failed (server unreachable?) session=%s: %s', props.sessionId, err)
+            return { kind: 'unreachable' }
         }
         logger.warn('attach', 'failed to rebuild session=%s: %s', props.sessionId, err)
-        return null
+        return { kind: 'gone' }
     }
 }
 
@@ -107,25 +117,66 @@ const termHandle: TermHandle = {
     onWriteParsed: (cb) => terminalRef.value!.onWriteParsed(cb),
 }
 
-function attach() {
-    connState.value = 'connecting'
-    overlayMessage.value = ''
+// ── 附着期退避重试(服务端暂不可达时) ────────────────────────────────
+// 只处理"还没建立通道"的首次附着;通道建立后的重连由 multiplexer 自己
+// 按同一策略退避(1s 起、翻倍、上限 30s)。
+const RETRY_MAX_MS = 30_000
+let retryTimer: ReturnType<typeof setTimeout> | null = null
+let retryAttempt = 0
+
+function clearRetryTimer() {
+    if (retryTimer) {
+        clearTimeout(retryTimer)
+        retryTimer = null
+    }
+}
+
+function scheduleAttachRetry() {
+    retryAttempt++
+    const delay = Math.min(1000 * 2 ** Math.min(retryAttempt - 1, 5), RETRY_MAX_MS)
+    logger.info('attach', 'server unreachable, retry #%d in %dms (session=%s)', retryAttempt, delay, props.sessionId)
+    clearRetryTimer()
+    retryTimer = setTimeout(() => attach(true), delay)
+}
+
+// attach 建立(或重建)通道。silent=true 时不重置连接态与弹窗文案 ——
+// 退避重试的每次尝试都不该让"已断开"弹窗闪一下再消失。
+function attach(silent = false) {
+    if (!silent) {
+        // 用户手动点击/首次挂载:收起此前排的退避重试,避免两条重试链并存。
+        clearRetryTimer()
+        retryAttempt = 0
+        connState.value = 'connecting'
+        overlayMessage.value = ''
+    }
     logger.info('attach', 'attach session=%s (host=%s)', props.sessionId, props.hostId)
 
     void (async () => {
-        const sid = await resolveSession()
-        if (sid === null) {
+        const res = await resolveSession()
+        if (res.kind === 'unreachable') {
+            // 服务端暂时不可达(启动中/重启中):会话状态未知,不能判死,
+            // 保持"已断开"并退避重试,服务端恢复后自动接上。
+            logger.warn('attach', 'server unreachable (session=%s)', props.sessionId)
+            connState.value = 'disconnected'
+            overlayMessage.value = t('dialog.unreachable')
+            emit('latency', null)
+            scheduleAttachRetry()
+            return
+        }
+        if (res.kind === 'gone') {
             logger.warn('attach', 'session gone (session=%s)', props.sessionId)
             connState.value = 'gone'
             overlayMessage.value = t('dialog.goneMsg')
             emit('latency', null)
             return
         }
-        logger.info('attach', 'session resolved ok (session=%s)', sid)
+        logger.info('attach', 'session resolved ok (session=%s)', res.id)
 
-        wsWrapper = openTerminalWS(termHandle, sid, {
+        wsWrapper = openTerminalWS(termHandle, res.id, {
             onConnect: () => {
                 logger.info('attach', 'connected (session=%s)', props.sessionId)
+                clearRetryTimer()
+                retryAttempt = 0
                 connState.value = 'connected'
             },
             onDisconnect: (message) => {
@@ -147,6 +198,8 @@ function attach() {
 }
 
 function reconnect() {
+    clearRetryTimer()
+    retryAttempt = 0
     connState.value = 'connecting'
     overlayMessage.value = ''
     if (wsWrapper) {
@@ -157,6 +210,7 @@ function reconnect() {
 }
 
 function close() {
+    clearRetryTimer()
     wsWrapper?.close()
     emit('close')
 }
@@ -193,6 +247,7 @@ watch(
 
 onBeforeUnmount(() => {
     logger.info('attach', 'detach/unmount (session=%s)', props.sessionId)
+    clearRetryTimer()
     wsWrapper?.close()
     emit('latency', null)
 })

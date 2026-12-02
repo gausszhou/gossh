@@ -48,6 +48,10 @@ type Server struct {
 
 	activeConns sync.Map // *websocket.Conn -> struct{}
 	wsWG        sync.WaitGroup
+
+	// keepalive 覆盖 WebSocket 存活探测的阈值（零值走默认，见
+	// keepalive.go）。只有测试会调短它。
+	keepalive keepaliveConfig
 }
 
 // New creates a Server. It injects the session manager's terminal

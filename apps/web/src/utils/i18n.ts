@@ -21,7 +21,7 @@ const messages: Record<Lang, Record<string, string>> = {
         // ── 页签栏 ──
         'tab.close': '关闭页签',
         'tab.settings': '打开设置',
-        'tab.latency': '往返延迟(RTT),每 2 秒刷新',
+        'tab.latency': '往返延迟(RTT),每 5 秒刷新',
         'tab.newHost': '新建主机',
         'tab.dragHint': '按住拖拽调整页签顺序',
         // ── 访问令牌门禁 ──
@@ -90,6 +90,7 @@ const messages: Record<Lang, Record<string, string>> = {
         'dialog.gone': '会话已销毁',
         'dialog.lost': '连接已断开',
         'dialog.goneMsg': '该会话已被销毁或不存在',
+        'dialog.unreachable': '无法连接服务端,正在自动重试…',
         'dialog.reconnect': '重新连接',
         'dialog.close': '关闭',
         'ssh.forward': '端口转发',
@@ -153,7 +154,7 @@ const messages: Record<Lang, Record<string, string>> = {
         // ── Tab bar ──
         'tab.close': 'Close tab',
         'tab.settings': 'Open settings',
-        'tab.latency': 'Round-trip latency (RTT), refreshed every 2s',
+        'tab.latency': 'Round-trip latency (RTT), refreshed every 5s',
         'tab.newHost': 'New host',
         'tab.dragHint': 'Drag to reorder tabs',
         // ── Access token gate ──
@@ -223,6 +224,7 @@ const messages: Record<Lang, Record<string, string>> = {
         'dialog.gone': 'Session closed',
         'dialog.lost': 'Connection lost',
         'dialog.goneMsg': 'This session has been destroyed or does not exist',
+        'dialog.unreachable': 'Cannot reach the server, retrying automatically…',
         'dialog.reconnect': 'Reconnect',
         'dialog.close': 'Close',
         'ssh.forward': 'Port forwards',

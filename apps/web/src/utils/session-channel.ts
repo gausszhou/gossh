@@ -97,6 +97,18 @@ export interface ChannelWire {
     detach(sid: string): void
 }
 
+// SessionResolution 是重连前的会话探测结果(由 api.probeSession 加上
+// "凭清单重建"推导):
+//
+//   alive       直接(重)附着
+//   gone        会话确实没了(不存在/已销毁/重建被拒)→ onGone
+//   unreachable 探测失败,会话状态未知(服务端重启中/断网)→ 退避重试,
+//               绝不能判成 gone,否则一次重启就把断线变成终态
+export type SessionResolution =
+    | { kind: 'alive'; id: string }
+    | { kind: 'gone' }
+    | { kind: 'unreachable' }
+
 export interface ChannelHandlers {
     /** 附着成功(收到 'a'),此后才开始推输出。 */
     onOpen?: () => void
@@ -108,8 +120,8 @@ export interface ChannelHandlers {
     onEvent?: (status: number) => void
     /** 通道关闭(连接断开或本地 close)。 */
     onClose?: (reason: string) => void
-    /** 重连前确认会话仍存活;返回 null 表示已消失。 */
-    resolve?: () => Promise<string | null>
+    /** 重连前确认会话是否仍在,三态见 SessionResolution。 */
+    resolve?: () => Promise<SessionResolution>
     /** 重连前发现会话已不存在(被销毁/淘汰)。 */
     onGone?: () => void
     /** 连接级 RTT(毫秒):延迟是这条共享连接的属性,所有通道同一个值。 */

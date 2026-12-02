@@ -64,6 +64,16 @@ func (server *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		conn.CloseNow()
 	}()
 
+	// 服务端存活探测：应用层心跳只证明 C→S 方向活着，对端半开时读循环
+	// 会永远阻塞、会话停在 StateRunning（--timeout 只回收 StateIdle）。
+	// 用控制帧 ping 探测，两个协议共用这一处；浏览器网络栈会自动回 pong。
+	watchCtx, stopWatch := context.WithCancel(r.Context())
+	defer stopWatch()
+	go watchConnection(watchCtx, conn, server.keepaliveOrDefault(), func(misses int) {
+		log.Printf("WebSocket %s: no pong after %d control pings, closing half-open connection", r.RemoteAddr, misses)
+		_ = conn.CloseNow()
+	})
+
 	log.Printf("New client connected: %s", r.RemoteAddr)
 
 	if sid := r.URL.Query().Get("session_id"); sid != "" {
