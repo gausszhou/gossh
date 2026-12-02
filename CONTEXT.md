@@ -17,7 +17,7 @@ _避免使用_: 服务器、节点、机器
 _避免使用_: 连接（Connection，指底层传输层对象）、窗口
 
 **凭据（Credential）**:
-身份验证信息来源的统称——私钥文件路径引用、SSH 代理、或密码。密码与加密私钥的口令经系统 keyring（Linux Secret Service / macOS Keychain / Windows Credential Manager）加密保存；无 keyring 守护进程时回退为仅内存保存，连接时在浏览器输入。
+身份验证信息来源的统称——私钥文件路径引用、SSH 代理、或密码。密码与加密私钥的口令经系统 keyring（Linux Secret Service / macOS Keychain / Windows Credential Manager）加密保存；无 keyring 守护进程时回退为仅内存保存，连接时在浏览器输入。keyring 条目按凭据身份键控：密码按 `user@addr`（含端口），私钥口令按展开 `~/` 后的私钥路径；删除或改绑主机时，只有确认没有其他主机引用该身份才清理条目。
 _避免使用_: 密码、认证方式
 
 **主机清单（Host Inventory）**:
