@@ -3,9 +3,13 @@ package sshx
 import (
 	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"sync"
 
 	"github.com/99designs/keyring"
+
+	"github.com/gausszhou/gossh/internal/utils"
 )
 
 // Secrets stores connection secrets (passwords and key passphrases).
@@ -96,6 +100,31 @@ func passwordKey(addr, user string) string {
 	return fmt.Sprintf("%s%s@%s", passwordKeyPrefix, user, addr)
 }
 
+// canonicalPassphrasePath normalizes a private-key path the same way the
+// dialer does: auth.go expands a leading "~/" before reading the key, so the
+// passphrase lookup must use the expanded path too. Without this, the browser
+// saving "~/.ssh/id_ed25519" and authentication looking up
+// "/home/user/.ssh/id_ed25519" produced two different entries, and the saved
+// passphrase was never found.
+func canonicalPassphrasePath(keyPath string) string {
+	return utils.Expand(keyPath)
+}
+
+// passphraseLegacyPaths returns the pre-normalization spellings an older
+// version may have written: the path as given, plus the "~/"-collapsed form
+// of an absolute path under $HOME. Authentication looks up the expanded
+// path, so the collapsed spelling is what old browser saves left behind.
+func passphraseLegacyPaths(keyPath string) []string {
+	expanded := utils.Expand(keyPath)
+	paths := []string{keyPath}
+	if home := os.Getenv("HOME"); home != "" && strings.HasPrefix(expanded, home+"/") {
+		if collapsed := "~" + strings.TrimPrefix(expanded, home); collapsed != keyPath {
+			paths = append(paths, collapsed)
+		}
+	}
+	return paths
+}
+
 // GetPassword returns the saved password for user@addr.
 func (s *Secrets) GetPassword(addr, user string) (string, bool, error) {
 	return s.get(passwordKey(addr, user))
@@ -112,16 +141,45 @@ func (s *Secrets) DeletePassword(addr, user string) error {
 }
 
 // GetPassphrase returns the saved passphrase for a private key file path.
+// The "~/" form and its expanded form are the same key; entries written by
+// older versions under either literal spelling are still found as a fallback.
 func (s *Secrets) GetPassphrase(keyPath string) (string, bool, error) {
-	return s.get(passphraseKeyPrefix + keyPath)
+	canonical := passphraseKeyPrefix + canonicalPassphrasePath(keyPath)
+	if v, ok, err := s.get(canonical); ok || err != nil {
+		return v, ok, err
+	}
+	for _, legacy := range passphraseLegacyPaths(keyPath) {
+		key := passphraseKeyPrefix + legacy
+		if key == canonical {
+			continue
+		}
+		if v, ok, err := s.get(key); ok || err != nil {
+			return v, ok, err
+		}
+	}
+	return "", false, nil
 }
 
 // SetPassphrase saves the passphrase for a private key file path.
 func (s *Secrets) SetPassphrase(keyPath, passphrase string) error {
-	return s.set(passphraseKeyPrefix+keyPath, passphrase)
+	return s.set(passphraseKeyPrefix+canonicalPassphrasePath(keyPath), passphrase)
 }
 
-// DeletePassphrase forgets the passphrase for a private key file path.
+// DeletePassphrase forgets the passphrase for a private key file path. The
+// canonical key and every pre-normalization spelling are removed so cleanup
+// also sweeps entries written by older versions.
 func (s *Secrets) DeletePassphrase(keyPath string) error {
-	return s.delete(passphraseKeyPrefix + keyPath)
+	seen := map[string]bool{}
+	paths := append([]string{canonicalPassphrasePath(keyPath)}, passphraseLegacyPaths(keyPath)...)
+	for _, p := range paths {
+		key := passphraseKeyPrefix + p
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if err := s.delete(key); err != nil {
+			return err
+		}
+	}
+	return nil
 }

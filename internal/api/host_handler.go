@@ -68,6 +68,9 @@ func (server *Server) handleUpdateHost(w http.ResponseWriter, r *http.Request) {
 	}
 	h := req.Host
 	h.ID = r.PathValue("id")
+	// 更新前先取旧记录:凭据身份(addr/user、私钥路径)变化时,据此清理
+	// 不再被任何主机引用的 keyring 条目。
+	old, _ := server.inventory.Get(h.ID)
 	if err := server.inventory.Update(&h); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -75,6 +78,7 @@ func (server *Server) handleUpdateHost(w http.ResponseWriter, r *http.Request) {
 	// 主机配置变更(含 forwards)立即同步到常驻转发连接(ADR-0007)
 	server.forwardHosts.reconcile(h.ID)
 	server.saveHostPassword(&req, &h)
+	server.forgetReplacedHostSecrets(old, &h)
 	log.Printf("Host updated: %s", h.Name)
 	writeJSON(w, http.StatusOK, h)
 }
@@ -95,12 +99,15 @@ func (server *Server) saveHostPassword(req *hostRequest, h *host.Host) {
 // handleDeleteHost implements DELETE /api/hosts/{id}.
 func (server *Server) handleDeleteHost(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	// 删除前先取记录,删除后清理不再被引用的 keyring 密码/口令。
+	old, _ := server.inventory.Get(id)
 	if err := server.inventory.Remove(id); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	// 主机删除时释放其常驻转发连接与转发(ADR-0007)
 	server.forwardHosts.release(id)
+	server.forgetHostSecrets(old)
 	log.Printf("Host removed: %s", id)
 	w.WriteHeader(http.StatusNoContent)
 }
