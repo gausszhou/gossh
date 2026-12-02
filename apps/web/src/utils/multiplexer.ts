@@ -24,7 +24,17 @@ const WS_PROTOCOLS = ['webtty']
 // (延迟本来就是这条连接的属性,与具体会话无关)。
 const MSG_PING = 0x32 // '2'
 const MSG_PONG = 0x32 // '2'
-const PING_INTERVAL_MS = 2000
+
+// 心跳周期与"未回应"上限:连接级 '2' 两个方向共用同一字节,客户端收到
+// 只能按 Pong 处理、绝不回包(回包会与服务端"任何连接级 '2' 都回 Pong"
+// 构成无限反射环,见 docs/design/ws-multiplex.md)。
+const PING_INTERVAL_MS = 5000
+// 连续发出但没收到 Pong 的心跳数上限,达到即判定连接已死(半开/黑洞路由)。
+// 用计数而不是"多久没收到 Pong":后台标签页的定时器被节流到分钟级是
+// 合法行为,墙钟判断会误杀健康但被节流的连接;计数只在"发了没回"时增长。
+const PONG_MISS_LIMIT = 3
+// 探测不到服务端时的退避上限。
+const RETRY_MAX_MS = 30_000
 
 const EMPTY = new Uint8Array(0)
 const decoder = new TextDecoder()
@@ -55,6 +65,10 @@ export class Multiplexer implements ChannelWire {
     private reconnectTimer: ReturnType<typeof setTimeout> | null = null
     private pendingPingAt: number | null = null
     private reconnectSeconds = 0
+    // 自上次收到 Pong 以来已发出、尚未被回应的心跳数(存活判定)。
+    private pingsSincePong = 0
+    // 连续"探测不到服务端"的次数,用于重连退避;连接成功建立后清零。
+    private reconnectAttempt = 0
 
     // ---- 对外 API ----
 
@@ -108,6 +122,8 @@ export class Multiplexer implements ChannelWire {
             clearTimeout(this.reconnectTimer)
             this.reconnectTimer = null
         }
+        // 用户主动重连:退避从头开始。
+        this.reconnectAttempt = 0
         for (const [, att] of this.attachments) att.channel._reopen()
         this.dropSocket()
         this.open()
@@ -133,7 +149,11 @@ export class Multiplexer implements ChannelWire {
         this.ws = ws
 
         ws.onopen = () => {
+            // 旧 socket 迟到的事件:它已被更早的 error/重连替换,整段忽略,
+            // 否则会用旧连接的状态清掉新连接的心跳。
+            if (this.ws !== ws) return
             logger.info('mux', 'connected, attaching %d session(s)', this.attachments.size)
+            this.reconnectAttempt = 0
             this.startPing()
             for (const sid of this.attachments.keys()) {
                 this.sendRouted(sid, MSG_ATTACH)
@@ -141,6 +161,7 @@ export class Multiplexer implements ChannelWire {
         }
 
         ws.onmessage = (ev) => {
+            if (this.ws !== ws) return
             if (!(ev.data instanceof ArrayBuffer)) {
                 logger.warn('mux', 'skip non-binary message (%s)', typeof ev.data)
                 return
@@ -149,14 +170,43 @@ export class Multiplexer implements ChannelWire {
         }
 
         ws.onclose = (ev) => {
-            this.stopPing()
-            this.ws = null
-            const message = disconnectMessage(ev.code, ev.reason)
-            logger.info('mux', 'closed code=%d msg=%s', ev.code, message)
-            for (const [, att] of this.attachments) att.channel._deliverClose(message)
-            if (this.reconnectSeconds > 0 && this.attachments.size > 0) {
-                this.scheduleReconnect()
-            }
+            // 同 onopen:stale socket 的 close 不能把新连接误报成断开。
+            if (this.ws !== ws) return
+            this.teardown(disconnectMessage(ev.code, ev.reason), ev.code)
+        }
+    }
+
+    // teardown 是连接失效的统一收敛点(真实 close 与心跳超时共用)。
+    // 必须把 this.ws 摘成 null:浏览器 WebSocket 没有 terminate(),close()
+    // 在半开连接上可能迟迟不回调 onclose;先摘引用并自己收尾,才能保证
+    // "界面立刻显示断开、重连立刻能建新连接",旧 socket 迟到的事件会被
+    // open() 里的 `this.ws !== ws` 守卫丢弃。
+    private teardown(message: string, code: number): void {
+        this.stopPing()
+        this.ws = null
+        logger.info('mux', 'connection down code=%d msg=%s', code, message)
+        // 连接整体断开:所有通道收 onDisconnect(各自按 reconnectSeconds 重连)。
+        // 通道保持注册,以便重连后 onopen 重新附着它们。
+        for (const [, att] of this.attachments) att.channel._deliverClose(message)
+        if (this.reconnectSeconds > 0 && this.attachments.size > 0) {
+            this.scheduleReconnect()
+        }
+    }
+
+    // markDead:连续 PONG_MISS_LIMIT 个心跳没有回应 → 判定连接已死
+    // (半开/黑洞路由)。不主动断开的话,界面会一直显示已连接、重连也不会
+    // 发生,而服务端会话会停在 StateRunning,--timeout 的空闲淘汰对它永远
+    // 不生效。
+    private markDead(): void {
+        const ws = this.ws
+        logger.warn('mux', 'heartbeat lost (%d pings without pong), dropping connection', this.pingsSincePong)
+        this.teardown(disconnectMessage(1006, ''), 1006)
+        try {
+            // 尽力关闭底层连接(半开时可能只走到 CLOSING/CLOSED),让服务端
+            // 读循环报错并释放这条连接上的逻辑通道。
+            ws?.close()
+        } catch {
+            // 已经 CLOSING/CLOSED:忽略
         }
     }
 
@@ -168,7 +218,14 @@ export class Multiplexer implements ChannelWire {
         }
 
         if (f.connLevel) {
-            if (f.type === MSG_PONG) this.onPong()
+            // 连接级 '2' 两个方向共用同一字节:服务端只会发 Pong(它从不
+            // 主动 Ping),所以这里一律按 Pong 处理、绝不回包 —— 回包会与
+            // 服务端"任何连接级 '2' 都回 Pong"构成无限反射环。
+            if (f.type !== MSG_PONG) {
+                logger.warn('mux', 'unexpected connection-level frame 0x%s', f.type.toString(16))
+                return
+            }
+            this.onPong()
             return
         }
 
@@ -206,9 +263,17 @@ export class Multiplexer implements ChannelWire {
 
     private startPing(): void {
         this.stopPing()
+        // 立即测一次延迟(不等首个周期),之后每 PING_INTERVAL_MS 心跳保活 + 刷新 RTT。
+        this.pingsSincePong = 1
         this.pendingPingAt = performance.now()
         this.ws?.send(encodeConnLevel(MSG_PING))
         this.pingTimer = setInterval(() => {
+            // 存活判定放在发新包之前:连续没回应就直接断开,不再往黑洞里灌帧。
+            if (this.pingsSincePong >= PONG_MISS_LIMIT) {
+                this.markDead()
+                return
+            }
+            this.pingsSincePong++
             this.pendingPingAt = performance.now()
             if (this.ws && this.ws.readyState === WebSocket.OPEN) {
                 this.ws.send(encodeConnLevel(MSG_PING))
@@ -222,9 +287,12 @@ export class Multiplexer implements ChannelWire {
             this.pingTimer = null
         }
         this.pendingPingAt = null
+        this.pingsSincePong = 0
     }
 
     private onPong(): void {
+        // 收到回应 = 连接活着:清零未回应计数。
+        this.pingsSincePong = 0
         if (this.pendingPingAt === null) return
         const rtt = Math.round(performance.now() - this.pendingPingAt)
         this.pendingPingAt = null
@@ -235,18 +303,33 @@ export class Multiplexer implements ChannelWire {
 
     private scheduleReconnect(): void {
         if (this.reconnectTimer) return
+        // 退避:1s 起、翻倍、上限 RETRY_MAX_MS。探测不到服务端时不判死,
+        // 按这个节奏继续试;成功建连后 reconnectAttempt 在 onopen 清零。
+        const base = Math.max(1, this.reconnectSeconds) * 1000
+        const exp = Math.min(this.reconnectAttempt, 5)
+        const delay = Math.min(base * 2 ** exp, RETRY_MAX_MS)
+        this.reconnectAttempt++
+        logger.info('mux', 'reconnect in %dms (attempt %d)', delay, this.reconnectAttempt)
         this.reconnectTimer = setTimeout(() => {
             this.reconnectTimer = null
             void this.reconnectAttachments()
-        }, this.reconnectSeconds * 1000)
+        }, delay)
     }
 
     private async reconnectAttachments(): Promise<void> {
-        // 先逐个确认会话还活着;已经消失的(销毁/空闲淘汰)不再重连。
+        // 先逐个确认会话是否还在。只有服务端明确答复"不存在"才判 gone;
+        // 探测本身失败(断网/重启中/5xx)说明会话状态未知,不能判死 —— 否则
+        // 一次服务重启就会把可恢复的断线变成"会话已销毁"的终态。
         for (const [sid, att] of [...this.attachments]) {
             if (!att.handlers.resolve) continue
-            const id = await att.handlers.resolve()
-            if (id === null || id === undefined) {
+            const res = await att.handlers.resolve()
+            if (!res) continue
+            if (res.kind === 'unreachable') {
+                logger.warn('mux', 'session probe unreachable, retrying (session=%s)', sid)
+                this.scheduleReconnect()
+                return
+            }
+            if (res.kind === 'gone') {
                 this.attachments.delete(sid)
                 att.channel._deliverGone()
             }
@@ -284,6 +367,7 @@ export class Multiplexer implements ChannelWire {
             this.reconnectTimer = null
         }
         this.reconnectSeconds = 0
+        this.reconnectAttempt = 0
         this.dropSocket()
     }
 }

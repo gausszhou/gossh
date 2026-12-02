@@ -92,10 +92,42 @@
 
 ### 2.4 延迟测量
 
-Ping 仍为**连接级**消息（前端现为 2 秒周期，见
-`apps/web/src/utils/ws.ts`），RTT 由浏览器
+Ping 仍为**连接级**消息（前端现为 5 秒周期，见
+`apps/web/src/utils/multiplexer.ts`），RTT 由浏览器
 `performance.now()` 差值实测，展示在激活页签标题左侧（既有功能，
 不受多路复用影响）。
+
+> 连接级 `'2'` 两个方向共用同一字节（C→S Ping / S→C Pong），因此客户端
+> **收到连接级 `'2'` 只能按 Pong 处理、绝不回包**：服务端把任何连接级
+> `'2'` 都当 Ping 并回 Pong，一旦客户端也回包，两个方向就会无限反射。
+
+### 2.5 存活检测与重连探测
+
+**客户端半开检测**（`multiplexer.ts`）：每次心跳发 `'2'` 前先看
+`pingsSincePong`；连续 `PONG_MISS_LIMIT`（3）次发出但没收到 Pong 即判定
+连接已死（半开/黑洞路由），走与真实 close 相同的 teardown 路径：清心跳、
+摘掉 socket、通知所有通道断开、按 `--reconnect` 重连。用"未回应计数"而
+不是墙钟时间，避免后台标签页定时器被节流（合法行为）时误杀健康连接。
+
+**服务端半开检测**（`internal/api/keepalive.go`）：浏览器每 5s 的应用层
+心跳只证明 C→S 方向活着。对端没有 FIN 地消失时（合盖、Wi-Fi 切蜂窝、
+NAT 静默丢状态），服务端读循环会永远阻塞，会话停在 `RUNNING`，而
+`Manager.DestroyExpired` 只回收 `IDLE`（`--timeout` 对它不生效），会话
+会泄漏到内核 TCP keepalive 或服务重启。因此服务端用 **WebSocket 控制帧
+ping** 看门狗探测：间隔 10s、单次超时 10s、连续 2 次无 pong 即判死并
+`CloseNow()`（半开连接上的关闭握手等不到回应）。读循环随后返回 →
+`closeAll → detach → IDLE`，空闲淘汰恢复生效。
+
+选控制帧而不是应用层 `'2'`：控制帧 pong 由浏览器/网络栈自动生成，不受
+页面定时器节流影响；应用层 `'2'` 也无法反向探活（C→S 是 Ping、S→C 是
+Pong，客户端收到必须按 Pong 处理、不回包）。
+
+**重连探测三态**（`api.ts` / `TerminalPane.vue` / `multiplexer.ts`）：
+重连前先探测会话，结果分 `alive` / `gone` / `unreachable`。只有服务端
+**明确**答复不存在（404，或 destroyed/exited）才判 `gone` 并弹"会话已
+销毁"；探测本身失败（断网、服务重启中、5xx）是 `unreachable`——会话状态
+未知，按 1s 起、上限 30s 退避重试，不能把一次服务重启变成不可恢复的
+终态。首次附着同理（`TerminalPane` 的附着期退避重试）。
 
 ## 3. 会话附着与抢占
 
@@ -179,6 +211,8 @@ components/TerminalPane.vue   改用全局 Multiplexer.attach(sid) 建立通道,
 | 场景 | 行为 |
 |---|---|
 | 服务重启 / 网络断开 | 单连接断 → 所有视图弹断开弹窗（可重新连接/自动重连，既有机制） |
+| 重连时服务端不可达 | 探测分三态：**确认**会话消失才判 gone；探测失败按 1s 起、上限 30s 退避重试，不判死（§2.5） |
+| 半开连接（对端消失、TCP 无 FIN） | 双向检测：客户端连续 3 个心跳无 Pong（前台约 15s）主动断开；服务端控制帧 ping（10s 间隔/10s 超时/连续 2 次）判死后 `CloseNow()` → 会话回 IDLE、`--timeout` 恢复生效（§2.5） |
 | Attach 不存在的会话 | `'b'` 错误 → 视图显示"会话已销毁或不存在" |
 | 同一连接重复 Attach 同一 sid | 幂等：直接返回 `'a'`（不产生第二次桥接） |
 | 视图关闭（✕/弹窗关闭） | 发送 `'D'`，服务端释放通道；会话保留在服务端 |
@@ -200,7 +234,10 @@ components/TerminalPane.vue   改用全局 Multiplexer.attach(sid) 建立通道,
   - Attach 已销毁/不存在的会话 → `'b'`；
   - 同一连接重复 Attach 同一 sid → 幂等，仍在用的桥接不受影响；
   - Detach → 该会话回 IDLE，同连接上的其他会话不受影响；
-  - 连接级 Ping → Pong（会话级 Ping 也仍然可用）。
+  - 连接级 Ping → Pong（会话级 Ping 也仍然可用）；
+  - 半开客户端（停止读、不再应答控制帧 ping）→ 看门狗关闭连接、会话回
+    IDLE；持续读取的客户端跨多个 ping 周期保持 `RUNNING`
+    （`keepalive_test.go`）。
 - **跨语言契约**：`TestGoDecodesWhatTheBrowserEncodes` 用 TypeScript
   编码器（`session-channel.ts` 经 tsc 编译后）实际产出的字节作为十六进制
   夹具，由 Go 解码器验证——防止两端悄悄漂移。

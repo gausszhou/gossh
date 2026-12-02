@@ -92,6 +92,14 @@ func (s *stubTerminal) WindowTitleVariables() map[string]interface{} {
 // and a stub session factory (no real SSH dialing happens).
 func newTestServer(t *testing.T, modify func(*Options)) (*httptest.Server, *session.Manager, *stubSink) {
 	t.Helper()
+	ts, manager, sink, _ := newTestServerWithServer(t, modify)
+	return ts, manager, sink
+}
+
+// newTestServerWithServer is newTestServer plus the *Server itself, for tests
+// that need to adjust internal thresholds (keepalive) before connecting.
+func newTestServerWithServer(t *testing.T, modify func(*Options)) (*httptest.Server, *session.Manager, *stubSink, *Server) {
+	t.Helper()
 
 	options := &Options{
 		Address:        "127.0.0.1",
@@ -144,7 +152,7 @@ func newTestServer(t *testing.T, modify func(*Options)) (*httptest.Server, *sess
 
 	ts := httptest.NewServer(srv.setupHandlers())
 	t.Cleanup(ts.Close)
-	return ts, manager, sink
+	return ts, manager, sink, srv
 }
 
 // doReq performs an authenticated HTTP request.

@@ -1,6 +1,6 @@
 import { logger } from './logger'
 import { getMultiplexer } from './multiplexer'
-import { EVENT_PREEMPTED, EVENT_DESTROYED } from './session-channel'
+import { EVENT_PREEMPTED, EVENT_DESTROYED, type SessionResolution } from './session-channel'
 
 // 终端收发层:一个会话一条逻辑通道,通道跑在全局共享的那条 WebSocket 上
 // (多路复用,见 utils/multiplexer.ts 与 docs/design/ws-multiplex.md)。
@@ -51,8 +51,8 @@ export interface WSHooks {
     // 置 window.__gottyCaptureReady,供无头浏览器(capture browser 引擎)
     // 轮询后截图。
     onReady?: () => void
-    // 自动重连前确认会话仍存活;返回 null 则停止重连。
-    resolveSession?: () => Promise<string | null>
+    // 重连前确认会话是否仍在,三态见 SessionResolution。
+    resolveSession?: () => Promise<SessionResolution>
 }
 
 // columns/rows 太小即视为"容器尚未就绪"的探测值(FitAddon 在隐藏
