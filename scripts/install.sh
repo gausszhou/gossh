@@ -9,7 +9,8 @@
 # 覆盖平台:Linux / macOS / Windows(**Git Bash**、MSYS2、Cygwin 的 sh 环境)。
 # 流程:探测平台架构 → 取发布信息(latest 或 --version)→ 下载二进制
 # 压缩包(tar.gz,体积小、针对 GitHub 网络慢优化)与 sha256sums.txt →
-# 校验压缩包(校验器不可用时降级跳过并告警)→ 本地解压 → 安装到 --prefix
+# 校验压缩包(没有可用的 SHA-256 工具时中止;校验和不一致也中止)→
+# 本地解压 → 安装到 --prefix
 # (默认 $HOME/.local/bin,用户目录,不请求 sudo)。
 #
 # 私有部署:GOSSH_UPDATE_URL 指向一个「GitHub release 同形状」的 JSON 索引
@@ -109,26 +110,41 @@ echo "downloading $ASSET ..."
 curl -fL --retry 3 --retry-delay 1 -o "$TMP/$ASSET" "$ASSET_URL"
 curl -fsSL -o "$TMP/sha256sums.txt" "$CHECKSUM_URL" || true
 
+# sha256_of prints the SHA-256 of one file using whichever portable tool is
+# available: GNU coreutils (Linux/Git Bash), macOS shasum, or openssl. A
+# missing tool must abort rather than silently install an unverified archive.
+sha256_of() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | awk '{print $1}'
+    elif command -v openssl >/dev/null 2>&1; then
+        openssl dgst -sha256 "$1" | awk '{print $NF}'
+    else
+        echo "no SHA-256 tool found (need sha256sum, shasum, or openssl)" >&2
+        return 1
+    fi
+}
+
 VERIFIED=false
 if [ -s "$TMP/sha256sums.txt" ]; then
-    if command -v sha256sum >/dev/null 2>&1; then
-        EXPECTED="$(awk -v asset="$ASSET" '$2 == asset {print $1} $1 == asset && NF == 2 {print $2}' "$TMP/sha256sums.txt" | head -1)"
-        if [ -z "$EXPECTED" ]; then
-            echo "checksum file exists but has no entry for $ASSET; aborting (do not install unverified binaries)" >&2
-            exit 1
-        fi
-        ACTUAL="$(sha256sum "$TMP/$ASSET" | awk '{print $1}')"
-        if [ "$EXPECTED" != "$ACTUAL" ]; then
-            echo "checksum mismatch for $ASSET:" >&2
-            echo "  expected: $EXPECTED" >&2
-            echo "  actual:   $ACTUAL" >&2
-            exit 1
-        fi
-        VERIFIED=true
-        echo "checksum verified"
-    else
-        echo "WARNING: sha256sum not available in this shell (Git Bash?), skipping verification" >&2
+    EXPECTED="$(awk -v asset="$ASSET" '$2 == asset {print $1} $1 == asset && NF == 2 {print $2}' "$TMP/sha256sums.txt" | head -1)"
+    if [ -z "$EXPECTED" ]; then
+        echo "checksum file exists but has no entry for $ASSET; aborting (do not install unverified binaries)" >&2
+        exit 1
     fi
+    if ! ACTUAL="$(sha256_of "$TMP/$ASSET")"; then
+        echo "cannot verify $ASSET without a SHA-256 tool; aborting" >&2
+        exit 1
+    fi
+    if [ "$EXPECTED" != "$ACTUAL" ]; then
+        echo "checksum mismatch for $ASSET:" >&2
+        echo "  expected: $EXPECTED" >&2
+        echo "  actual:   $ACTUAL" >&2
+        exit 1
+    fi
+    VERIFIED=true
+    echo "checksum verified"
 else
     echo "WARNING: sha256sums.txt unavailable (offline mirror?); skipping verification" >&2
 fi

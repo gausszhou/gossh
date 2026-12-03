@@ -13,7 +13,7 @@ PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64
 # Default target: 单平台开发构建;多平台发布请显式执行 `make release`
 .DEFAULT_GOAL := build
 
-.PHONY: all build release appimage frontend static test vet fmt clean install
+.PHONY: all build release appimage frontend static test vet fmt clean install checksums
 
 all: frontend static release
 
@@ -38,9 +38,17 @@ release: frontend static
 		echo "Packing gossh-$$os-$$arch$$ext.tar.gz..."; \
 		tar -czf "$(OUTPUT_DIR)/gossh-$$os-$$arch$$ext.tar.gz" -C "$(OUTPUT_DIR)" "gossh-$$os-$$arch$$ext"; \
 	done
+	@$(MAKE) checksums
+	@echo "Release assets:"; ls -la $(OUTPUT_DIR)
+
+# checksums (re)writes sha256sums.txt for every gossh-* file currently in
+# build/. Run it after optional artifacts (e.g. the AppImage) are built, not
+# just from `make release`: a manifest generated too early silently omits
+# assets that are uploaded later.
+checksums:
+	@mkdir -p $(OUTPUT_DIR)
 	@echo "Writing sha256sums.txt..."; \
 	cd $(OUTPUT_DIR) && sha256sum gossh-* > sha256sums.txt
-	@echo "Release assets:"; ls -la $(OUTPUT_DIR)
 
 # 桌面形态(Linux AppImage):需要 cgo(GTK/AppIndicator)与 appimagetool
 # (见 scripts/build-appimage.sh)。release CI 只构建 amd64——arm64 需要交叉

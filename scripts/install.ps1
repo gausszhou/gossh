@@ -59,9 +59,17 @@ try {
     Invoke-WebRequest -Uri "$base/download/$tag/$asset" -OutFile $tgz
     if (-not (Test-Path $tgz)) { throw "download failed: $asset" }
 
-    # checksum: sha256sums.txt 可用时校验,不一致即中止(与 install.sh 同语义)
+    # checksum: fetch the manifest separately so only a download failure is
+    # downgraded to a warning. A mismatch or a missing entry must abort; if
+    # they stayed inside the same try, the catch below would swallow them and
+    # the installer would continue with an unverified archive.
+    $sums = $null
     try {
         $sums = (Invoke-WebRequest -Uri "$base/download/$tag/sha256sums.txt").Content
+    } catch {
+        Write-Warning "sha256sums.txt 不可用;跳过校验($($_.Exception.Message))"
+    }
+    if ($sums) {
         $expected = $null
         foreach ($ln in ($sums -split "`r?`n")) {
             if ($ln -match '^([0-9a-fA-F]{64})\s+(.+)$' -and $Matches[2].Trim() -eq $asset) {
@@ -69,17 +77,14 @@ try {
                 break
             }
         }
-        if ($expected) {
-            $actual = (Get-FileHash -Algorithm SHA256 -Path $tgz).Hash.ToLowerInvariant()
-            if ($actual -ne $expected.ToLowerInvariant()) {
-                throw "checksum mismatch for $asset`n  expected: $expected`n  actual:   $actual"
-            }
-            Write-Host "checksum verified"
-        } else {
-            Write-Warning "sha256sums.txt 中无 $asset 条目;跳过校验"
+        if (-not $expected) {
+            throw "sha256sums.txt 中无 $asset 条目;中止安装(不安装未校验的包)"
         }
-    } catch {
-        Write-Warning "sha256sums.txt 不可用;跳过校验($($_.Exception.Message))"
+        $actual = (Get-FileHash -Algorithm SHA256 -Path $tgz).Hash.ToLowerInvariant()
+        if ($actual -ne $expected.ToLowerInvariant()) {
+            throw "checksum mismatch for $asset`n  expected: $expected`n  actual:   $actual"
+        }
+        Write-Host "checksum verified"
     }
 
     # --- 3. extract: tar.exe 内置于 Windows 10 1803+ / 11,支持 gzip ---------
