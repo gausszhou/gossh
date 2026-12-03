@@ -50,11 +50,6 @@ jobs:
       - name: Verify binary
         run: ./build/gossh-linux-amd64 version
 
-      - name: Verify sha256sums
-        # 回归:资产与校验和一致(install.sh 依赖校验和)
-        run: |
-          cd build && sha256sum -c --ignore-missing sha256sums.txt
-
       - name: Build Linux AppImages (desktop mode)
         # 桌面形态(gossh app)走 cgo 托盘,产物为免安装 AppImage。
         # 仅发布 amd64:arm64 需要交叉工具链(目标架构 GTK 头 + 交叉 gcc +
@@ -63,13 +58,36 @@ jobs:
         # 连续两轮 CI 失败(见 v0.1.0 发布);arm64 AppImage 暂缓,恢复方案
         # 见 docs/adr/0006-desktop-app.md「易碎的一环」。amd64 用 runner
         # 原生 GTK 头,已验证稳定。
+        env:
+          # Pin the exact x86_64 appimagetool we execute in this contents:write
+          # job. The "continuous" tag is mutable; the digest is the control.
+          # Bump deliberately when upgrading appimagetool.
+          APPIMAGETOOL_SHA256: b90f4a8b18967545fda78a445b27680a1642f1ef9488ced28b65398f2be7add2
         run: |
           sudo apt-get update
           sudo apt-get install -y libayatana-appindicator3-dev
           wget -q https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
+          echo "$APPIMAGETOOL_SHA256  appimagetool-x86_64.AppImage" | sha256sum -c -
           chmod +x appimagetool-x86_64.AppImage
           export APPIMAGETOOL="$PWD/appimagetool-x86_64.AppImage"
           bash scripts/build-appimage.sh amd64
+
+      - name: Regenerate sha256sums after AppImage
+        # make release wrote the manifest before the AppImage existed; rewrite
+        # it now so every uploaded gossh-* asset is covered.
+        run: make checksums
+
+      - name: Verify sha256sums
+        # No --ignore-missing: a missing file or a missing manifest entry must
+        # fail this step (install.sh refuses to install assets without one).
+        run: |
+          cd build
+          test -f gossh-linux-amd64.AppImage
+          for f in gossh-*; do
+            [ -f "$f" ] || continue
+            grep -Fq "  $f" sha256sums.txt || { echo "sha256sums.txt is missing $f" >&2; exit 1; }
+          done
+          sha256sum -c sha256sums.txt
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
