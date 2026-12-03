@@ -11,7 +11,7 @@ package desktop
 
 // TrayOptions 配置托盘常驻。
 type TrayOptions struct {
-	// UIURL 是浏览器可达的完整界面 URL(含 token),由服务端 URL hook 提供。
+	// UIURL 是浏览器可达的界面 URL(不含令牌,令牌由页面门禁输入),由服务端 URL hook 提供。
 	UIURL string
 
 	// Stop 在托盘「退出」被点击时调用,用于取消服务端运行上下文。

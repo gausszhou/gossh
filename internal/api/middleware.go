@@ -25,9 +25,10 @@ func WithGracefullContext(ctx context.Context) RunOption {
 	}
 }
 
-// WithURLHook 在监听器绑定成功后立即以浏览器可达的完整 UI URL
-// (scheme://host:port/?token=...,host 规范化回环地址)调用 fn。
-// serve 不用;app(桌面形态)用它拿到真实端口并交给浏览器/托盘。
+// WithURLHook 在监听器绑定成功后立即以浏览器可达的 UI URL
+// (scheme://host:port/,host 规范化回环地址)调用 fn。URL 不含令牌,
+// 因为它会进入浏览器启动器的 argv;serve 不用,app(桌面形态)用它拿到
+// 真实端口并交给浏览器/托盘。
 func WithURLHook(fn func(url string)) RunOption {
 	return func(options *RunOptions) {
 		options.urlHook = fn

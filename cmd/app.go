@@ -4,14 +4,12 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"os"
 
 	"github.com/spf13/cobra"
 
 	"github.com/gausszhou/gossh/internal/api"
 	"github.com/gausszhou/gossh/internal/config"
 	"github.com/gausszhou/gossh/internal/desktop"
-	"github.com/gausszhou/gossh/internal/utils"
 )
 
 // appMappings 是 `gossh app` 自己的 flag→默认值映射(与 serve 的命令/flag
@@ -21,8 +19,8 @@ var appMappings map[string]string
 // buildAppCmd 创建 `gossh app` 子命令(桌面形态)。
 //
 // 服务端能力与 serve 完全一致(同一套 Options 装配,flags 全继承),额外
-// 桌面行为:单实例锁 → 自动开浏览器(token 注入 URL)→ 托盘常驻 →
-// 开机自启开关。--no-browser 供开机自启条目使用(静默进托盘)。
+// 桌面行为:单实例锁 → 自动开浏览器(裸 URL,令牌由页面门禁输入)→
+// 托盘常驻 → 开机自启开关。--no-browser 供开机自启条目使用(静默进托盘)。
 func buildAppCmd() *cobra.Command {
 	appCmd := &cobra.Command{
 		Use:   "app [flags]",
@@ -137,23 +135,12 @@ func runApp(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// uiURLFromOptions 第二实例拼 UI URL:端口与令牌全部来自配置(与运行中
-// 实例同源)。--port 0(随机端口)或令牌不可解析时无法确定 → 报错,
-// 由运行中实例的托盘「打开界面」兜底。
+// uiURLFromOptions 第二实例拼 UI URL:端口来自配置(与运行中实例同源)。
+// URL 不携带令牌——它会被交给浏览器启动器并进入进程 argv;令牌由页面
+// 门禁输入。--port 0(随机端口)无法确定,由运行中实例的托盘兜底。
 func uiURLFromOptions() (string, error) {
 	if appOptions.Port == "0" {
 		return "", fmt.Errorf("the running instance uses a random port (--port 0)")
-	}
-	token := appOptions.Token
-	if token == "" {
-		// 与 api.ResolveToken 相同的读取规则,但绝不生成新令牌——
-		// 第二实例必须复用运行中实例的令牌才能通过门禁
-		if data, rerr := os.ReadFile(utils.Expand(appOptions.TokenFile)); rerr == nil && len(data) > 0 {
-			token = string(data)
-		}
-	}
-	if token == "" {
-		return "", fmt.Errorf("cannot determine the access token (no --token and no readable token file)")
 	}
 	browserHost := appOptions.Address
 	if browserHost == "0.0.0.0" || browserHost == "::" || browserHost == "" {
@@ -163,5 +150,5 @@ func uiURLFromOptions() (string, error) {
 	if appOptions.EnableTLS {
 		scheme = "https"
 	}
-	return fmt.Sprintf("%s://%s:%s/?token=%s", scheme, browserHost, appOptions.Port, token), nil
+	return fmt.Sprintf("%s://%s:%s/", scheme, browserHost, appOptions.Port), nil
 }

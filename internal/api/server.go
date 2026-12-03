@@ -237,13 +237,14 @@ func (server *Server) Run(ctx context.Context, options ...RunOption) error {
 	// URL does not carry one.
 	server.logStartupURLs(scheme, host, port)
 	// 桌面形态(app)在绑定后就拿到浏览器 URL(回环规范化,0.0.0.0 等通配
-	// 地址对浏览器不可达,统一换成 127.0.0.1)。这是进程内交接,不落日志。
+	// 地址对浏览器不可达,统一换成 127.0.0.1)。URL 不带令牌:它会被交给
+	// xdg-open/rundll32 并进入进程 argv,令牌改由页面门禁输入。
 	if opts.urlHook != nil {
 		browserHost := host
 		if browserHost == "0.0.0.0" || browserHost == "::" || browserHost == "" {
 			browserHost = "127.0.0.1"
 		}
-		opts.urlHook(fmt.Sprintf("%s://%s:%s/?token=%s", scheme, browserHost, port, server.token))
+		opts.urlHook(fmt.Sprintf("%s://%s:%s/", scheme, browserHost, port))
 	}
 
 	srvErr := make(chan error, 1)

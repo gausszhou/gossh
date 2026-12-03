@@ -84,7 +84,7 @@ make release    # 5-platform matrix + sha256sums.txt
 ### Serve
 
 ```sh
-gossh serve                          # 127.0.0.1:8040 by default, prints the token URL
+gossh serve                          # 127.0.0.1:8040 by default, prints the token file path
 gossh serve --port 0                 # random port
 gossh serve --token my-token         # fixed token
 gossh serve --timeout 3600           # seconds a detached session survives (0 = never)
