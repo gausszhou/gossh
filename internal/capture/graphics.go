@@ -30,6 +30,28 @@ const (
 	kittyPlaceholder = rune(0x10EEEE)
 )
 
+const (
+	// maxImagePixels bounds the pixel count of one decoded image. A tiny
+	// header can otherwise make image/png or go-sixel allocate terabytes
+	// (4*w*h bytes) before a single pixel is read.
+	maxImagePixels = 16 << 20 // 16 Mi pixels
+
+	// maxKittyTransmission bounds the accumulated payload of one kitty
+	// transmission (m=1 chunks). gfxBufLimit only caps a single framed
+	// sequence; a transmission may span many sequences.
+	maxKittyTransmission = 16 << 20 // base64 bytes on the wire
+
+	// maxDecodedBytes bounds the post-inflate output of o=z payloads, so a
+	// small zlib stream cannot choose a huge allocation.
+	maxDecodedBytes = 32 << 20
+
+	// maxRetainedImages / maxRetainedBytes bound the per-session image
+	// list. Oldest placements are evicted first; the text replay ring next
+	// to it is already capped (outputRingCapacity).
+	maxRetainedImages = 64
+	maxRetainedBytes  = 16 << 20 // total DataURI bytes
+)
+
 // ImageAsset is one image extracted from the output stream: decoded pixels
 // plus its placement on the screen grid.
 type ImageAsset struct {
@@ -76,6 +98,10 @@ func (e *Emulator) handleAPC(payload []byte) {
 
 	if keys["m"] == "1" {
 		// 分片续传:首块参数被记住,数据累积,直到 m=0 才渲染。
+		if len(e.kittyPending.data)+len(data) > maxKittyTransmission {
+			e.kittyPending = kittyPending{}
+			return
+		}
 		if len(e.kittyPending.data) == 0 && e.kittyPending.keys == nil {
 			e.kittyPending.keys = keys
 		}
@@ -85,6 +111,10 @@ func (e *Emulator) handleAPC(payload []byte) {
 
 	// 单块传输,或分片的最后一块(m=0)
 	if len(e.kittyPending.data) > 0 {
+		if len(e.kittyPending.data)+len(data) > maxKittyTransmission {
+			e.kittyPending = kittyPending{}
+			return
+		}
 		e.kittyPending.data = append(e.kittyPending.data, data...)
 		firstKeys := e.kittyPending.keys // 参数以首块为准
 		dataBytes := e.kittyPending.data
@@ -104,7 +134,7 @@ func (e *Emulator) finishKitty(keys map[string]string, payload []byte) {
 		return
 	}
 	raw, err := base64.StdEncoding.DecodeString(string(payload))
-	if err != nil {
+	if err != nil || len(raw) > maxDecodedBytes {
 		return
 	}
 	if keys["o"] == "z" {
@@ -113,8 +143,8 @@ func (e *Emulator) finishKitty(keys map[string]string, payload []byte) {
 			return
 		}
 		defer zr.Close()
-		raw, err = io.ReadAll(zr)
-		if err != nil {
+		raw, err = io.ReadAll(io.LimitReader(zr, maxDecodedBytes+1))
+		if err != nil || len(raw) > maxDecodedBytes {
 			return
 		}
 	}
@@ -185,7 +215,7 @@ func (e *Emulator) handleOSC(osc []byte) {
 		DataURI:  dataURI(mime, data),
 		img:      img,
 	}
-	e.images = append(e.images, a)
+	e.appendImage(a)
 }
 
 // handleDCS inspects a completed DCS payload (ESC P … ESC \). Sixel data
@@ -195,6 +225,11 @@ func (e *Emulator) handleDCS(dcs []byte) {
 	qi := bytes.IndexByte(dcs, 'q')
 	if qi < 0 {
 		return
+	}
+	if w, h, ok := parseSixelRaster(dcs[qi+1:]); ok {
+		if w <= 0 || h <= 0 || int64(w)*int64(h) > maxImagePixels {
+			return
+		}
 	}
 	var img image.Image
 	// go-sixel 的 Decoder 需要完整 DCS 序列(ESC P … q … ST);emulator 收集
@@ -207,7 +242,7 @@ func (e *Emulator) handleDCS(dcs []byte) {
 	if err := dec.Decode(&img); err != nil {
 		return
 	}
-	if img == nil {
+	if img == nil || int64(img.Bounds().Dx())*int64(img.Bounds().Dy()) > maxImagePixels {
 		return
 	}
 	b, err := encodePNG(img)
@@ -227,7 +262,7 @@ func (e *Emulator) handleDCS(dcs []byte) {
 		DataURI:  dataURI("image/png", b),
 		img:      img,
 	}
-	e.images = append(e.images, a)
+	e.appendImage(a)
 }
 
 // addImage finishes a kitty transmission: placement at the cursor, optional
@@ -263,7 +298,7 @@ func (e *Emulator) addImage(proto ImageProtocol, img image.Image, mime string, r
 		DataURI:  dataURI(mime, raw),
 		img:      img,
 	}
-	e.images = append(e.images, a)
+	e.appendImage(a)
 
 	// Per the spec the cursor moves right by the placement width and down by
 	// its height (wrapping at the right edge).
@@ -274,6 +309,59 @@ func (e *Emulator) addImage(proto ImageProtocol, img image.Image, mime string, r
 	}
 	ny = min(e.Rows()-1, ny+max(0, cellRows-1))
 	e.moveCursorTo(ny, nx)
+}
+
+// appendImage retains one image under a per-session budget, evicting the
+// oldest placements first. It is the only insertion point for e.images.
+func (e *Emulator) appendImage(a ImageAsset) {
+	if len(a.DataURI) > maxRetainedBytes {
+		return
+	}
+	e.images = append(e.images, a)
+	total := 0
+	for i := range e.images {
+		total += len(e.images[i].DataURI)
+	}
+	for len(e.images) > maxRetainedImages || total > maxRetainedBytes {
+		total -= len(e.images[0].DataURI)
+		e.images = e.images[1:]
+	}
+}
+
+// parseSixelRaster reads the optional sixel raster attributes ("Pan;Pad;Ph;Pv)
+// so the declared pixel dimensions can be checked before go-sixel allocates.
+func parseSixelRaster(body []byte) (w, h int, ok bool) {
+	if len(body) == 0 || body[0] != '"' {
+		return 0, 0, false
+	}
+	vals := make([]int, 0, 4)
+	n := 0
+	for i := 1; i < len(body); i++ {
+		switch c := body[i]; {
+		case c >= '0' && c <= '9':
+			n = n*10 + int(c-'0')
+			if n > 1<<30 {
+				return 0, 0, false
+			}
+		case c == ';':
+			vals = append(vals, n)
+			n = 0
+			if len(vals) >= 4 {
+				return vals[2], vals[3], true
+			}
+		default:
+			vals = append(vals, n)
+			if len(vals) >= 4 {
+				return vals[2], vals[3], true
+			}
+			return 0, 0, false
+		}
+	}
+	vals = append(vals, n)
+	if len(vals) >= 4 {
+		return vals[2], vals[3], true
+	}
+	return 0, 0, false
 }
 
 // ---------------------------------------------------------------------------
@@ -341,6 +429,13 @@ func rawToImage(data []byte, w, h int, alpha bool) (image.Image, string) {
 }
 
 func decodeImage(data []byte) (image.Image, error) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
+		return nil, fmt.Errorf("image too large: %dx%d", cfg.Width, cfg.Height)
+	}
 	img, _, err := image.Decode(bytes.NewReader(data))
 	return img, err
 }
