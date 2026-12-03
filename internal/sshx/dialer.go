@@ -53,6 +53,14 @@ func dialDirect(ctx context.Context, hop *DialHop) (*ssh.Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	// ClientConfig.Timeout is only honoured by ssh.Dial's own dialer; this
+	// path calls ssh.NewClientConn directly, so bound the whole SSH
+	// handshake with a conn deadline (a peer that accepts TCP and then
+	// never sends a banner would otherwise park here forever).
+	if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
 	cfg := &ssh.ClientConfig{
 		User:            hop.User,
 		Auth:            hop.Auth,
@@ -62,6 +70,11 @@ func dialDirect(ctx context.Context, hop *DialHop) (*ssh.Client, error) {
 	}
 	nc, chans, reqs, err := ssh.NewClientConn(conn, hop.Addr, cfg)
 	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	if err := conn.SetDeadline(time.Time{}); err != nil {
+		_ = nc.Close()
 		return nil, err
 	}
 	return ssh.NewClient(nc, chans, reqs), nil
