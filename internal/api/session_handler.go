@@ -99,6 +99,30 @@ func (server *Server) handleCreateSession(w http.ResponseWriter, r *http.Request
 		}
 	}
 
+	// A client-chosen id is idempotent/resurrecting: an existing live
+	// session or stored record keeps its own host. Reject a request whose
+	// host_id disagrees before any side effect can write a secret under
+	// the wrong host's keyring identity.
+	if req.ID != "" && req.HostID != "" {
+		if existing, err := server.manager.Get(req.ID); err == nil {
+			if h := existing.Spec().HostID; h != "" && h != req.HostID {
+				writeError(w, http.StatusConflict, "session id belongs to a different host")
+				return
+			}
+		} else {
+			for _, meta := range server.manager.History() {
+				if meta.ID != req.ID {
+					continue
+				}
+				if h := meta.Spec.HostID; h != "" && h != req.HostID {
+					writeError(w, http.StatusConflict, "session id belongs to a different host")
+					return
+				}
+				break
+			}
+		}
+	}
+
 	var termOpts []terminal.Option
 	if req.Password != nil || req.Passphrase != nil {
 		termOpts = append(termOpts, terminal.WithDialCredentials(&terminal.DialCredentials{
@@ -121,23 +145,28 @@ func (server *Server) handleCreateSession(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// The manager may have substituted the stored spec for a resurrected
+	// session. All post-create side effects must use the host the session
+	// actually dials, never the request body's host_id.
+	resolved := sess.Spec()
+
 	// 主机级转发常驻在主机专属转发连接上(ADR-0007):每次会话建立都顺带
 	// ensure(幂等)——连接未起则带本次凭据拨号并拉起 host.Forwards;
 	// 浏览器输入的密码/口令顺带成为转发连接的拨号凭据。转发不随会话销毁。
 	// 本地服务器没有 SSH 连接可承载转发,跳过。
-	if spec.HostID != "" && !host.IsLocal(spec.HostID) {
-		server.forwardHosts.ensure(spec.HostID, forwardProvidedSecrets(req))
+	if resolved.HostID != "" && !host.IsLocal(resolved.HostID) {
+		server.forwardHosts.ensure(resolved.HostID, forwardProvidedSecrets(req))
 	}
 
 	// 连接成功后按需把秘密存入 keyring(本地服务器无凭据,不涉及)
-	if !host.IsLocal(spec.HostID) {
+	if !host.IsLocal(resolved.HostID) {
 		if req.SavePassword && req.Password != nil && *req.Password != "" {
-			if hpErr := server.savePasswordFor(req.HostID, *req.Password); hpErr != nil {
+			if hpErr := server.savePasswordFor(resolved.HostID, *req.Password); hpErr != nil {
 				log.Printf("Failed to save password to keyring: %s", hpErr)
 			}
 		}
 		if req.SavePassphrase && req.Passphrase != nil && *req.Passphrase != "" {
-			if h, hpErr := server.inventory.Get(req.HostID); hpErr == nil && h.Credential.Kind == "key" {
+			if h, hpErr := server.inventory.Get(resolved.HostID); hpErr == nil && h.Credential.Kind == "key" {
 				if seErr := server.secrets.SetPassphrase(h.Credential.KeyPath, *req.Passphrase); seErr != nil {
 					log.Printf("Failed to save passphrase to keyring: %s", seErr)
 				}
@@ -150,7 +179,7 @@ func (server *Server) handleCreateSession(w http.ResponseWriter, r *http.Request
 		// 幂等命中已有会话
 		status = http.StatusOK
 	}
-	log.Printf("Session created: %s -> %s (%s)", sess.ID(), spec.Name, spec.Addr)
+	log.Printf("Session created: %s -> %s (%s)", sess.ID(), resolved.Name, resolved.Addr)
 	writeJSON(w, status, sess.StateDescription())
 }
 
