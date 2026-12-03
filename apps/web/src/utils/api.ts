@@ -1,7 +1,8 @@
 // 与 gossh REST API 通信的薄封装。
-// 访问令牌:从页面 URL ?token= 读取并存入 sessionStorage;
-// 之后所有 /api/* 请求携带 X-Gossh-Token 头(服务端同时接受
-// Authorization: Bearer 与 ?token=,见 internal/api/auth.go)。
+// 认证优先使用 gossh app 交换出的 HttpOnly Cookie（浏览器自动携带）；
+// 也兼容手动令牌:从页面 URL ?token= 读取并存入 sessionStorage,
+// 之后所有 /api/* 请求携带 X-Gossh-Token 头（服务端同时接受
+// Authorization: Bearer 与 ?token=,见 internal/api/auth.go）。
 // 会话页签由客户端 localStorage 清单(utils/manifest.ts)驱动,
 // 服务端只按 id 提供:创建(幂等/复活)、详情、状态批量查询、销毁。
 import { logger } from './logger'

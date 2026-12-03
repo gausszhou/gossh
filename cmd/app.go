@@ -4,14 +4,13 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/gausszhou/gossh/internal/api"
 	"github.com/gausszhou/gossh/internal/config"
 	"github.com/gausszhou/gossh/internal/desktop"
-	"github.com/gausszhou/gossh/internal/utils"
 )
 
 // appMappings 是 `gossh app` 自己的 flag→默认值映射(与 serve 的命令/flag
@@ -21,8 +20,8 @@ var appMappings map[string]string
 // buildAppCmd 创建 `gossh app` 子命令(桌面形态)。
 //
 // 服务端能力与 serve 完全一致(同一套 Options 装配,flags 全继承),额外
-// 桌面行为:单实例锁 → 自动开浏览器(token 注入 URL)→ 托盘常驻 →
-// 开机自启开关。--no-browser 供开机自启条目使用(静默进托盘)。
+// 桌面行为:单实例锁 → 自动开浏览器(进程级 ticket → HttpOnly Cookie)→
+// 托盘常驻 → 开机自启开关。--no-browser 供开机自启条目使用(静默进托盘)。
 func buildAppCmd() *cobra.Command {
 	appCmd := &cobra.Command{
 		Use:   "app [flags]",
@@ -105,15 +104,20 @@ func runApp(cmd *cobra.Command, args []string) error {
 	}()
 
 	// 等服务就绪(拿到真实监听端口的 URL,支持 --port 0)或启动失败
-	var uiURL string
+	var launchURL string
 	select {
-	case uiURL = <-uiURLCh:
+	case launchURL = <-uiURLCh:
 	case <-done:
 		return runErr
 	}
 
+	// 首次打开用带 launch ticket 的 URL(进程存活期间有效,换 Cookie 后即离开地址栏);
+	// 托盘/后续打开用裸 URL,已有 Cookie 时直接进入,没 Cookie 时页面门禁
+	// 要求粘贴令牌。避免把一次性 ticket 留在托盘里。
+	trayURL := trayURLFromLaunch(launchURL)
+
 	if !noBrowser {
-		if oerr := desktop.OpenBrowser(uiURL); oerr != nil {
+		if oerr := desktop.OpenBrowser(launchURL); oerr != nil {
 			log.Printf("desktop: failed to open the browser: %s", oerr)
 		}
 	} else {
@@ -122,7 +126,7 @@ func runApp(cmd *cobra.Command, args []string) error {
 
 	// 托盘常驻:服务退出(done)会关闭 Closed,托盘随之退出
 	if terr := desktop.RunTray(desktop.TrayOptions{
-		UIURL:  uiURL,
+		UIURL:  trayURL,
 		Stop:   cancel,
 		Closed: done,
 	}); terr != nil {
@@ -137,23 +141,22 @@ func runApp(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// uiURLFromOptions 第二实例拼 UI URL:端口与令牌全部来自配置(与运行中
-// 实例同源)。--port 0(随机端口)或令牌不可解析时无法确定 → 报错,
-// 由运行中实例的托盘「打开界面」兜底。
+// trayURLFromLaunch drops the one-shot launch ticket before the URL is
+// stored in the tray menu. Later tray openings use the bare URL and rely on
+// the HttpOnly Cookie set by the first handoff (or the page token gate).
+func trayURLFromLaunch(launchURL string) string {
+	if i := strings.IndexByte(launchURL, '?'); i >= 0 {
+		return launchURL[:i]
+	}
+	return launchURL
+}
+
+// uiURLFromOptions 第二实例拼 UI URL:端口来自配置(与运行中实例同源)。
+// URL 不携带令牌——它会被交给浏览器启动器并进入进程 argv;令牌由页面
+// 门禁输入。--port 0(随机端口)无法确定,由运行中实例的托盘兜底。
 func uiURLFromOptions() (string, error) {
 	if appOptions.Port == "0" {
 		return "", fmt.Errorf("the running instance uses a random port (--port 0)")
-	}
-	token := appOptions.Token
-	if token == "" {
-		// 与 api.ResolveToken 相同的读取规则,但绝不生成新令牌——
-		// 第二实例必须复用运行中实例的令牌才能通过门禁
-		if data, rerr := os.ReadFile(utils.Expand(appOptions.TokenFile)); rerr == nil && len(data) > 0 {
-			token = string(data)
-		}
-	}
-	if token == "" {
-		return "", fmt.Errorf("cannot determine the access token (no --token and no readable token file)")
 	}
 	browserHost := appOptions.Address
 	if browserHost == "0.0.0.0" || browserHost == "::" || browserHost == "" {
@@ -163,5 +166,5 @@ func uiURLFromOptions() (string, error) {
 	if appOptions.EnableTLS {
 		scheme = "https"
 	}
-	return fmt.Sprintf("%s://%s:%s/?token=%s", scheme, browserHost, appOptions.Port, token), nil
+	return fmt.Sprintf("%s://%s:%s/", scheme, browserHost, appOptions.Port), nil
 }

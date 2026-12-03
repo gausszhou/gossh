@@ -149,7 +149,7 @@ import SettingsModal from './components/SettingsModal.vue'
 import SshView from './components/SshView.vue'
 import {
     listHosts, createSession, checkSessions, destroySession, updateSessionTitle,
-    isCredentialError, getPageTitle, getToken, APIError,
+    isCredentialError, getPageTitle, APIError,
 } from './utils/api'
 import {
     applyTheme, currentPreference, onSystemThemeChange, systemDarkQueryMatches,
@@ -639,13 +639,21 @@ onMounted(async () => {
         systemDark.value = resolved === 'dark'
     })
 
-    if (!getToken()) {
-        // URL 没有令牌:直接引导输入,跳过会 401 的刷新
-        window.setTimeout(() => openTokenPrompt(), 100)
+    // 先试一次 API:HttpOnly Cookie 会话不需要页面持有令牌。
+    // 401 才弹门禁;其他错误照常提示,避免把网络/服务故障误判成令牌问题。
+    try {
+        hosts.value = await listHosts()
+    } catch (err) {
+        if (err instanceof APIError && err.status === 401) {
+            booting.value = false
+            openTokenPrompt()
+            return
+        }
+        logger.warn('app', 'failed to list hosts: %s', err)
+        showToast(err instanceof Error ? err.message : String(err))
+        booting.value = false
         return
     }
-
-    await refreshHosts()
 
     // 部署级页面标题(浏览器标签页)
     try {
