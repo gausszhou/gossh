@@ -10,11 +10,10 @@
 ```
 gossh serve
 # HTTP server is listening at: http://127.0.0.1:8040
-# Open the page with the access token:
-#   http://127.0.0.1:8040/?token=4f0a...
+# 访问令牌: ~/.gossh/token(内存模式会在 stderr 打印)
 ```
 
-打开浏览器地址即可使用。整个服务只监听本机,令牌护体——私钥不出进程。
+打开浏览器地址并粘贴令牌即可使用。整个服务只监听本机,令牌护体——私钥不出进程。
 
 ## 特性
 
@@ -69,9 +68,9 @@ make release    # 五平台矩阵 + sha256sums.txt
 ### 服务
 
 ```sh
-gossh serve                          # 默认 127.0.0.1:8040,打印带令牌的 URL
+gossh serve                          # 默认 127.0.0.1:8040,打印令牌文件路径
 gossh serve --port 0                 # 随机端口
-gossh serve --token my-token         # 固定令牌
+GOSSH_TOKEN=my-token gossh serve     # 固定令牌
 gossh serve --timeout 3600           # 断开会话存活时间(秒),0 = 永不淘汰
 gossh serve --ws-origin '^http://127\.0\.0\.1'   # 额外限制 WebSocket 来源
 ```
@@ -108,7 +107,8 @@ gossh app --no-browser # 只进托盘不弹浏览器(开机自启条目用这个
 主机清单、信任库、keyring 与会话都由服务端持有,因此 CLI 是无状态客户端,
 不绕过运行中的服务端去改它底下的文件。地址与令牌取自 `gossh serve` 读的同一份
 配置文件(默认 `~/.gossh/config.json`,故默认安装无需任何参数);`--server` /
-`--token`(或 `GOSSH_SERVER` / `GOSSH_TOKEN`)可覆盖。TTY 上是人读表格,被管道
+`--token -`(从 stdin 读,或 `GOSSH_SERVER` / `GOSSH_TOKEN`)可覆盖;字面量
+`--token VALUE` 会被拒绝,因为 argv 对同机其他进程可见。TTY 上是人读表格,被管道
 或重定向时是 JSON,`... | jq` 直接可用。
 
 主机清单:
@@ -188,8 +188,8 @@ gossh session usage                       # 一屏完整参考
 - **前提。** 读屏需要服务端的屏幕镜像(`--mirror`,默认开);写入需要
   `--permit-write`(同样默认开)。只读部署会以 403 拒绝写入,CLI 会给出提示。
 - **地址与令牌**取自 `gossh serve` 读的同一份配置文件(默认
-  `~/.gossh/config.json`),因此默认安装无需任何参数;`--server` / `--token`
-  (或 `GOSSH_SERVER` / `GOSSH_TOKEN`)可覆盖。
+  `~/.gossh/config.json`),因此默认安装无需任何参数;`--server` / `--token -`
+  (或 `GOSSH_SERVER` / `GOSSH_TOKEN`)可覆盖;字面量 `--token VALUE` 会被拒绝。
 - **两级端口转发。** `gossh session forwards` 是临时的,跑在会话自己的 SSH
   连接上(本地服务器会话没有 SSH 连接,CLI 会明确报错);`gossh hosts
   forwards` 写在主机记录上,不随会话生灭。

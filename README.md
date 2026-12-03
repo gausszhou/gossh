@@ -12,11 +12,10 @@ in the system keyring.
 ```
 gossh serve
 # HTTP server is listening at: http://127.0.0.1:8040
-# Open the page with the access token:
-#   http://127.0.0.1:8040/?token=4f0a...
+# Access token: ~/.gossh/token (printed to stderr in memory-only mode)
 ```
 
-Open the printed URL and you are in. The server only listens on
+Open the printed URL and paste the token. The server only listens on
 `127.0.0.1` and is guarded by an access token — private keys never leave
 the process.
 
@@ -46,7 +45,7 @@ the process.
   with no Node runtime required
 - **Desktop mode (Linux + Windows)**: `gossh app` stays resident in the
   system tray with autostart, single-instance locking, auto-opens the
-  browser with the token injected; Linux releases ship a portable
+  browser with a process-scoped launch ticket exchanged for an HttpOnly Cookie; Linux releases ship a portable
   AppImage, the Windows binary needs nothing extra
 
 ## Installation
@@ -86,7 +85,7 @@ make release    # 5-platform matrix + sha256sums.txt
 ```sh
 gossh serve                          # 127.0.0.1:8040 by default, prints the token file path
 gossh serve --port 0                 # random port
-gossh serve --token my-token         # fixed token
+GOSSH_TOKEN=my-token gossh serve     # fixed token
 gossh serve --timeout 3600           # seconds a detached session survives (0 = never)
 gossh serve --ws-origin '^http://127\.0\.0\.1'   # extra WebSocket origin restriction
 ```
@@ -133,8 +132,9 @@ Every command group below drives a **running** server (`gossh serve` /
 the sessions — so the CLI is a stateless client and never touches the files
 underneath a live server. The address and token come from the same config
 file `gossh serve` reads (default `~/.gossh/config.json`, so a stock setup
-needs no flags); `--server` / `--token` (or `GOSSH_SERVER` / `GOSSH_TOKEN`)
-override them. On a TTY you get a human table; piped or redirected you get
+needs no flags); `--server` / `--token -` (or `GOSSH_SERVER` / `GOSSH_TOKEN`)
+override them. Literal `--token VALUE` is rejected because argv is visible to
+other local processes; use stdin, the env var, or the token file. On a TTY you get a human table; piped or redirected you get
 JSON, so `... | jq` works for free.
 
 Host inventory:
@@ -220,7 +220,8 @@ gossh session usage                       # one-screen reference
   default). A read-only deployment answers writes with 403 and the CLI says so.
 - **Address & token** come from the same config file `gossh serve` reads
   (default `~/.gossh/config.json`), so a stock setup needs no flags;
-  `--server` / `--token` (or `GOSSH_SERVER` / `GOSSH_TOKEN`) override it.
+  `--server` / `--token -` (or `GOSSH_SERVER` / `GOSSH_TOKEN`) override it; literal
+`--token VALUE` is rejected because argv is visible to other local processes.
 - **Two levels of forwards.** `gossh session forwards` are temporary and ride
   the session's SSH connection (a local-server session has none, and the CLI
   says so); `gossh hosts forwards` live on the host record and outlive

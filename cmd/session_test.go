@@ -220,7 +220,23 @@ func stubClient(ts *stubServer) *apiClient {
 
 func runCmd(t *testing.T, cmd *cobra.Command, args ...string) (string, error) {
 	t.Helper()
-	cmd.SetArgs(args)
+	// The literal --token form is rejected by the CLI. Tests that exercise
+	// command behavior feed the same value through GOSSH_TOKEN instead; the
+	// rejection itself is covered by TestSessionEndpointRejectsTokenFlagValue.
+	filtered := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--token" && i+1 < len(args) {
+			t.Setenv("GOSSH_TOKEN", args[i+1])
+			i++
+			continue
+		}
+		if strings.HasPrefix(args[i], "--token=") {
+			t.Setenv("GOSSH_TOKEN", strings.TrimPrefix(args[i], "--token="))
+			continue
+		}
+		filtered = append(filtered, args[i])
+	}
+	cmd.SetArgs(filtered)
 	var err error
 	out := captureStdout(t, func() { err = cmd.Execute() })
 	return out, err
@@ -254,17 +270,15 @@ func TestSessionEndpointFromConfigFile(t *testing.T) {
 	}
 }
 
-func TestSessionEndpointFlagsBeatConfig(t *testing.T) {
+func TestSessionEndpointServerFlagBeatsConfig(t *testing.T) {
 	dir := t.TempDir()
 	configFile := filepath.Join(dir, "config.json")
 	if err := os.WriteFile(configFile, []byte(`{"port":"9999"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("GOSSH_TOKEN", "env-token")
 	cmd := buildTestSessionCmd(t, configFile)
 	if err := cmd.PersistentFlags().Set("server", "https://example.test:1234/"); err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.PersistentFlags().Set("token", "flag-token"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -275,8 +289,52 @@ func TestSessionEndpointFlagsBeatConfig(t *testing.T) {
 	if want := "https://example.test:1234"; base != want {
 		t.Errorf("base = %q, want %q (trailing slash trimmed)", base, want)
 	}
-	if token != "flag-token" {
-		t.Errorf("token = %q, want the flag value", token)
+	if token != "env-token" {
+		t.Errorf("token = %q, want GOSSH_TOKEN", token)
+	}
+}
+
+func TestSessionEndpointRejectsTokenFlagValue(t *testing.T) {
+	cmd := buildTestSessionCmd(t, filepath.Join(t.TempDir(), "absent.json"))
+	if err := cmd.PersistentFlags().Set("token", "flag-token"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := apiEndpoint(cmd); err == nil || !strings.Contains(err.Error(), "process list") {
+		t.Fatalf("want the argv-exposure error, got %v", err)
+	}
+}
+
+func TestSessionEndpointReadsTokenFromStdin(t *testing.T) {
+	t.Setenv("GOSSH_TOKEN", "")
+	cmd := buildTestSessionCmd(t, filepath.Join(t.TempDir(), "absent.json"))
+	if err := cmd.PersistentFlags().Set("server", "http://127.0.0.1:1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.PersistentFlags().Set("token", "-"); err != nil {
+		t.Fatal(err)
+	}
+
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.WriteString("stdin-token\n"); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
+	old := os.Stdin
+	os.Stdin = r
+	defer func() {
+		os.Stdin = old
+		_ = r.Close()
+	}()
+
+	_, token, err := apiEndpoint(cmd)
+	if err != nil {
+		t.Fatalf("apiEndpoint: %s", err)
+	}
+	if token != "stdin-token" {
+		t.Errorf("token = %q, want stdin-token", token)
 	}
 }
 
@@ -316,10 +374,8 @@ func TestSessionEndpointRejectsRandomPort(t *testing.T) {
 	if err := os.WriteFile(configFile, []byte(`{"port":"0"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("GOSSH_TOKEN", "t")
 	cmd := buildTestSessionCmd(t, configFile)
-	if err := cmd.PersistentFlags().Set("token", "t"); err != nil {
-		t.Fatal(err)
-	}
 	_, _, err := apiEndpoint(cmd)
 	if err == nil || !strings.Contains(err.Error(), "--server") {
 		t.Errorf("want a --server hint for --port 0, got %v", err)

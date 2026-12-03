@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -159,6 +160,14 @@ func assembleServer(cmd *cobra.Command, m map[string]string) (*api.Server, error
 	}
 
 	config.ApplyFlags(cmd, m, appOptions, terminalOptions)
+	// A literal --token value is visible in the process table for the whole
+	// server lifetime. Keep the gate out of argv: env, config file, or the
+	// token file are the supported sources (use --token "" for auto-generate).
+	if cmd.Flags().Changed("token") {
+		if v, _ := cmd.Flags().GetString("token"); v != "" {
+			return nil, errors.New(`--token VALUE is visible in the process list to every local process; use GOSSH_TOKEN, the token file, or the config file`)
+		}
+	}
 
 	// 服务端日志落盘(默认 ~/.gossh/logs/gossh.log,文件 + 控制台双写)
 	if err := setupLogFile(appOptions.LogFile); err != nil {

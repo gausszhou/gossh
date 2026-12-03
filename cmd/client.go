@@ -35,7 +35,7 @@ import (
 // accepts. The root command contributes --config, which apiEndpoint reads.
 func addAPIFlags(cmd *cobra.Command) {
 	cmd.PersistentFlags().String("server", "", "Base URL of the running server (default: derived from the config file)")
-	cmd.PersistentFlags().String("token", "", "Access token (default: GOSSH_TOKEN, config file, then the token file)")
+	cmd.PersistentFlags().String("token", "", `Access token, or "-" to read it from stdin (argv values are rejected; default: GOSSH_TOKEN, config file, then the token file)`)
 	cmd.PersistentFlags().String("token-file", "", "File holding the access token (default: the config file's token_file)")
 	cmd.PersistentFlags().Bool("json", false, "Emit JSON (default: human-readable on a TTY, JSON when piped)")
 }
@@ -81,6 +81,21 @@ func apiEndpoint(cmd *cobra.Command) (string, string, error) {
 	base = strings.TrimRight(base, "/")
 
 	token, _ := cmd.Flags().GetString("token")
+	switch token {
+	case "-":
+		data, stdinErr := io.ReadAll(os.Stdin)
+		if stdinErr != nil {
+			return "", "", fmt.Errorf("reading the access token from stdin: %w", stdinErr)
+		}
+		token = strings.TrimSpace(string(data))
+		if token == "" {
+			return "", "", errors.New("stdin carried no access token")
+		}
+	case "":
+		// fall through to env/config/token file
+	default:
+		return "", "", errors.New(`--token VALUE is visible in the process list to every local process; use "--token -" (stdin), GOSSH_TOKEN, or --token-file`)
+	}
 	if token == "" {
 		token = os.Getenv("GOSSH_TOKEN")
 	}
@@ -99,7 +114,7 @@ func apiEndpoint(cmd *cobra.Command) (string, string, error) {
 		}
 	}
 	if token == "" {
-		return "", "", errors.New("no access token found: pass --token, set GOSSH_TOKEN, or make sure the server's token file is readable")
+		return "", "", errors.New("no access token found: use \"--token -\" (stdin), set GOSSH_TOKEN, or make sure the server's token file is readable")
 	}
 	return base, token, nil
 }
@@ -210,7 +225,7 @@ func apiError(resp *http.Response) error {
 	}
 	switch resp.StatusCode {
 	case http.StatusUnauthorized:
-		return fmt.Errorf("%s (check --token / GOSSH_TOKEN / the server's token file)", message)
+		return fmt.Errorf("%s (check --token -, GOSSH_TOKEN, or the server's token file)", message)
 	case http.StatusForbidden:
 		return fmt.Errorf("%s (the server was started with --permit-write=false)", message)
 	case http.StatusServiceUnavailable:
