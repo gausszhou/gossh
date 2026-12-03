@@ -26,9 +26,9 @@ func WithGracefullContext(ctx context.Context) RunOption {
 }
 
 // WithURLHook 在监听器绑定成功后立即以浏览器可达的 UI URL
-// (scheme://host:port/,host 规范化回环地址)调用 fn。URL 不含令牌,
-// 因为它会进入浏览器启动器的 argv;serve 不用,app(桌面形态)用它拿到
-// 真实端口并交给浏览器/托盘。
+// (scheme://host:port/?ticket=...,host 规范化回环地址)调用 fn。URL 只含
+// 短时 launch ticket,不含长期访问令牌: ticket 在根路径换成 HttpOnly
+// Cookie 后即从地址栏消失。serve 不用,app 用它拿到真实端口并交给浏览器。
 func WithURLHook(fn func(url string)) RunOption {
 	return func(options *RunOptions) {
 		options.urlHook = fn

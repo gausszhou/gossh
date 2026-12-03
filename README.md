@@ -103,7 +103,7 @@ First-run flow:
 ### Desktop mode
 
 ```sh
-gossh app              # tray-resident server + auto-opens the browser (token injected)
+gossh app              # tray-resident server + auto-opens the browser (ticket → HttpOnly Cookie)
 gossh app --no-browser # enter the tray without opening the browser (used by autostart)
 ```
 

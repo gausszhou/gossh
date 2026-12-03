@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -19,7 +20,7 @@ var appMappings map[string]string
 // buildAppCmd 创建 `gossh app` 子命令(桌面形态)。
 //
 // 服务端能力与 serve 完全一致(同一套 Options 装配,flags 全继承),额外
-// 桌面行为:单实例锁 → 自动开浏览器(裸 URL,令牌由页面门禁输入)→
+// 桌面行为:单实例锁 → 自动开浏览器(短时 ticket → HttpOnly Cookie)→
 // 托盘常驻 → 开机自启开关。--no-browser 供开机自启条目使用(静默进托盘)。
 func buildAppCmd() *cobra.Command {
 	appCmd := &cobra.Command{
@@ -103,15 +104,20 @@ func runApp(cmd *cobra.Command, args []string) error {
 	}()
 
 	// 等服务就绪(拿到真实监听端口的 URL,支持 --port 0)或启动失败
-	var uiURL string
+	var launchURL string
 	select {
-	case uiURL = <-uiURLCh:
+	case launchURL = <-uiURLCh:
 	case <-done:
 		return runErr
 	}
 
+	// 首次打开用带 launch ticket 的 URL(短时有效,换 Cookie 后即失效);
+	// 托盘/后续打开用裸 URL,已有 Cookie 时直接进入,没 Cookie 时页面门禁
+	// 要求粘贴令牌。避免把一次性 ticket 留在托盘里。
+	trayURL := trayURLFromLaunch(launchURL)
+
 	if !noBrowser {
-		if oerr := desktop.OpenBrowser(uiURL); oerr != nil {
+		if oerr := desktop.OpenBrowser(launchURL); oerr != nil {
 			log.Printf("desktop: failed to open the browser: %s", oerr)
 		}
 	} else {
@@ -120,7 +126,7 @@ func runApp(cmd *cobra.Command, args []string) error {
 
 	// 托盘常驻:服务退出(done)会关闭 Closed,托盘随之退出
 	if terr := desktop.RunTray(desktop.TrayOptions{
-		UIURL:  uiURL,
+		UIURL:  trayURL,
 		Stop:   cancel,
 		Closed: done,
 	}); terr != nil {
@@ -133,6 +139,16 @@ func runApp(cmd *cobra.Command, args []string) error {
 		return runErr
 	}
 	return nil
+}
+
+// trayURLFromLaunch drops the one-shot launch ticket before the URL is
+// stored in the tray menu. Later tray openings use the bare URL and rely on
+// the HttpOnly Cookie set by the first handoff (or the page token gate).
+func trayURLFromLaunch(launchURL string) string {
+	if i := strings.IndexByte(launchURL, '?'); i >= 0 {
+		return launchURL[:i]
+	}
+	return launchURL
 }
 
 // uiURLFromOptions 第二实例拼 UI URL:端口来自配置(与运行中实例同源)。
