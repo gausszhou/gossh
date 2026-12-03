@@ -63,6 +63,8 @@ func ResolveToken(options *Options) (string, error) {
 	}
 	if tokenFile != "" {
 		if data, err := os.ReadFile(tokenFile); err == nil && len(data) > 0 {
+			// Older releases may have left the file 0644; narrow it on read.
+			_ = os.Chmod(tokenFile, 0o600)
 			return string(data), nil
 		}
 	}
@@ -75,6 +77,10 @@ func ResolveToken(options *Options) (string, error) {
 			return "", err
 		}
 		if err := os.WriteFile(tokenFile, []byte(token), 0o600); err != nil {
+			return "", err
+		}
+		// WriteFile's mode only applies on creation.
+		if err := os.Chmod(tokenFile, 0o600); err != nil {
 			return "", err
 		}
 	}

@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"regexp"
 	"sync"
 	noesctmpl "text/template"
@@ -229,22 +230,20 @@ func (server *Server) Run(ctx context.Context, options ...RunOption) error {
 		scheme = "https"
 	}
 	host, port, _ := net.SplitHostPort(listener.Addr().String())
-	log.Printf("HTTP server is listening at: %s", scheme+"://"+host+":"+port)
-	log.Printf("Open the page with the access token:")
-	log.Printf("  %s://%s:%s/?token=%s", scheme, host, port, server.token)
+	// The access token must never reach a persistent log: the default log
+	// file is written for the lifetime of the server and would hand the
+	// token to every local user who can read it. Print the location of the
+	// token file instead; the web UI already prompts for the token when the
+	// URL does not carry one.
+	server.logStartupURLs(scheme, host, port)
 	// 桌面形态(app)在绑定后就拿到浏览器 URL(回环规范化,0.0.0.0 等通配
-	// 地址对浏览器不可达,统一换成 127.0.0.1)
+	// 地址对浏览器不可达,统一换成 127.0.0.1)。这是进程内交接,不落日志。
 	if opts.urlHook != nil {
 		browserHost := host
 		if browserHost == "0.0.0.0" || browserHost == "::" || browserHost == "" {
 			browserHost = "127.0.0.1"
 		}
 		opts.urlHook(fmt.Sprintf("%s://%s:%s/?token=%s", scheme, browserHost, port, server.token))
-	}
-	if server.options.Address == "0.0.0.0" || server.options.Address == "::" {
-		for _, address := range listAddresses() {
-			log.Printf("Alternative URL: %s://%s:%s/?token=%s", scheme, address, port, server.token)
-		}
 	}
 
 	srvErr := make(chan error, 1)
@@ -298,6 +297,38 @@ func (server *Server) Run(ctx context.Context, options ...RunOption) error {
 	server.forwardHosts.closeAll()
 
 	return err
+}
+
+// logStartupURLs prints the addresses an operator can open. It deliberately
+// omits the access token: the log file is long-lived and world-readable on
+// upgraded installations, so the token is only referenced by its file.
+func (server *Server) logStartupURLs(scheme, host, port string) {
+	log.Printf("HTTP server is listening at: %s", scheme+"://"+host+":"+port)
+	log.Printf("Open the page and enter the access token from %s", accessTokenHint(server.options))
+
+	// Memory-only mode (--token-file "") has no file to point at. Print the
+	// token to stderr only, never through the logger, so it cannot land in
+	// the log file; the operator opted out of persistence.
+	if server.options.Token == "" && server.options.TokenFile == "" {
+		fmt.Fprintf(os.Stderr, "Access token (memory-only, not written to the log file): %s\n", server.token)
+	}
+
+	if server.options.Address == "0.0.0.0" || server.options.Address == "::" {
+		for _, address := range listAddresses() {
+			log.Printf("Alternative URL: %s://%s:%s/", scheme, address, port)
+		}
+	}
+}
+
+func accessTokenHint(options *Options) string {
+	switch {
+	case options.Token != "":
+		return "the configured access token"
+	case options.TokenFile != "":
+		return utils.Expand(options.TokenFile)
+	default:
+		return "the token printed on the console at startup"
+	}
 }
 
 // setupHandlers wires the route table. /api/* and /ws require the access
