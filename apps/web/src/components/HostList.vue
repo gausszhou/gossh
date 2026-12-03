@@ -67,12 +67,6 @@
         </span>
       </div>
 
-      <!-- 内置本地服务器让列表永不为空,所以整块空态不再可能出现;当清单里
-           一条用户主机都没有时,用一行提示保留「怎么加主机」的引导 -->
-      <div v-if="!hasUserHosts" class="host-empty-inline">
-        <Server :size="16" />
-        <span>{{ t('host.empty') }} · {{ t('host.emptyHint') }}</span>
-      </div>
     </div>
 
     <div v-if="deleteError" class="host-list-error">{{ deleteError }}</div>
@@ -102,9 +96,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import {
-    ArrowLeftRight, Check, EllipsisVertical, Pencil, Play, Plus, Server,
+    ArrowLeftRight, Check, EllipsisVertical, Pencil, Play, Plus,
     Terminal as TerminalIcon, Trash2, X,
 } from 'lucide-vue-next'
 import { deleteHost } from '../utils/api'
@@ -128,8 +122,6 @@ const emit = defineEmits<{
 
 const confirmingDelete = ref<string | null>(null)
 
-// hasUserHosts:清单里是否有用户自建的主机(内置本地服务器不算)。
-const hasUserHosts = computed(() => props.hosts.some((h) => !h.builtin))
 
 // hostName 渲染主机显示名:内置本地服务器的名字来自 i18n(服务端只给
 // 一个语言无关的 fallback,见 internal/host.Local)。
@@ -285,17 +277,6 @@ onBeforeUnmount(() => {
 .new-host-btn:hover {
     background: var(--bg-tab-hover);
     color: var(--fg-bright);
-}
-
-/* ── 清单为空的引导(内置本地服务器常驻,故不再是整块空态) ── */
-.host-empty-inline {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 10px 12px;
-    font-size: 12px;
-    line-height: 1.5;
-    color: var(--fg-hint);
 }
 
 /* ── 列表(主机行两行布局:名称+凭据 / 地址) ── */
