@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -30,12 +31,37 @@ func setupLogFile(path string) error {
 	}
 
 	logPath := utils.Expand(path)
-	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
-		return fmt.Errorf("failed to create log directory `%s`: %w", filepath.Dir(logPath), err)
+	dir := filepath.Dir(logPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("failed to create log directory `%s`: %w", dir, err)
 	}
-	file, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+
+	// MkdirAll only applies its mode to newly created directories, so an
+	// existing 0755 state directory (created by an older release) has to be
+	// tightened explicitly. Only touch gossh's own state directory; a log
+	// path chosen by the operator (for example /var/log/gossh.log) must not
+	// cause chmod of an unrelated parent.
+	stateDir := utils.Expand("~/.gossh")
+	if dir == stateDir || strings.HasPrefix(dir, stateDir+string(os.PathSeparator)) {
+		if err := os.Chmod(stateDir, 0o700); err != nil {
+			return fmt.Errorf("failed to secure `%s`: %w", stateDir, err)
+		}
+		if dir != stateDir {
+			if err := os.Chmod(dir, 0o700); err != nil {
+				return fmt.Errorf("failed to secure `%s`: %w", dir, err)
+			}
+		}
+	}
+
+	file, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("failed to open log file `%s`: %w", logPath, err)
+	}
+	// The open mode only applies when the file is created; an existing log
+	// written 0644 by an older release must be narrowed explicitly.
+	if err := file.Chmod(0o600); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("failed to secure log file `%s`: %w", logPath, err)
 	}
 
 	log.SetOutput(io.MultiWriter(os.Stderr, file))
