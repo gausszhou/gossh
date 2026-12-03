@@ -2,7 +2,7 @@
 
 gossh 默认只监听 `127.0.0.1`,启动时生成(或从 `~/.gossh/token` 加载)一个随机访问令牌;之后每个 `/api/*` 请求与 WebSocket 连接都必须出示令牌(常量时间比较),静态页面本身无需令牌。另有 `--ws-origin` 正则兜底阻止跨站 WebSocket。
 
-> 2026-12 修订:启动日志不再输出 `?token=<t>` URL(日志持久化且曾为 0644)。`gossh app` 改为 DSH 式两步登录:启动时生成进程级、5 分钟有效的 `?ticket=`,只把它交给浏览器启动器;根路径校验 ticket 后 `303` 到 `./` 并设置 `HttpOnly; SameSite=Strict` 的 `gossh_session` Cookie(Cookie 值按访问令牌 HMAC,令牌轮换即失效),之后页面/API/WS 都用 Cookie。长期访问令牌不再进入 argv、地址栏或日志。`gossh serve` 不自动开浏览器,仍可从 `~/.gossh/token` 粘贴令牌。
+> 2026-12 修订:启动日志不再输出 `?token=<t>` URL(日志持久化且曾为 0644)。`gossh app` 改为 DSH 式两步登录:启动时生成进程级、进程存活期间有效的 `?ticket=`,只把它交给浏览器启动器;根路径校验 ticket 后 `303` 到 `./` 并设置 `HttpOnly; SameSite=Strict` 的 `gossh_session` Cookie(Cookie 值按访问令牌 HMAC,令牌轮换即失效),之后页面/API/WS 都用 Cookie。长期访问令牌不再进入 argv、地址栏或日志。`gossh serve` 不自动开浏览器,仍可从 `~/.gossh/token` 粘贴令牌。
 
 理由:
 - GoSSH 是 SSH **客户端**,本地进程持有私钥/密码;把服务暴露到局域网等于把全部 SSH 身份暴露给任何能到达端口的人。gotty 的默认(`0.0.0.0` + 允许写入)对"运行已选命令"的工具尚可辩护,对 GoSSH 不可接受。

@@ -68,14 +68,12 @@ func (server *Server) tokenMatches(presented string) bool {
 		subtle.ConstantTimeCompare([]byte(presented), []byte(server.token)) == 1
 }
 
-// validLaunchTicket reports whether t is the short-lived ticket planted by
-// the desktop handoff. It is deliberately reusable until ticketExpiry: a
+// validLaunchTicket reports whether t is the process-scoped ticket planted
+// by the desktop handoff. Like DSH's launch token it remains reusable for
+// the process lifetime (and is replaced on restart): a one-shot or
 // one-shot ticket lets a local argv reader burn the operator's login.
 func (server *Server) validLaunchTicket(t string) bool {
 	if server.launchTicket == "" || len(t) != len(server.launchTicket) {
-		return false
-	}
-	if !time.Now().Before(server.ticketExpiry) {
 		return false
 	}
 	return subtle.ConstantTimeCompare([]byte(t), []byte(server.launchTicket)) == 1

@@ -37,11 +37,12 @@ type Server struct {
 
 	token string
 
-	// launchTicket is a short-lived, process-scoped ticket used only to
-	// exchange the browser handoff for an HttpOnly session Cookie. It is
-	// never the durable access token and is not written to the log.
+	// launchTicket is a process-scoped ticket used only to exchange the
+	// browser handoff for an HttpOnly session Cookie. It is never the
+	// durable access token and is not written to the log. Like DSH's
+	// launch token, it stays valid for the life of this process and is
+	// replaced on every restart.
 	launchTicket string
-	ticketExpiry time.Time
 
 	titleTemplate *noesctmpl.Template
 	titleStore    *TitleStore
@@ -100,7 +101,6 @@ func New(manager *session.Manager, options *Options, inventory *host.Inventory, 
 		secrets:         secrets,
 		token:           token,
 		launchTicket:    ticket,
-		ticketExpiry:    time.Now().Add(5 * time.Minute),
 		titleTemplate:   titleTemplate,
 		titleStore:      NewTitleStore(options.TitleFile),
 		wsOriginMatcher: originMatcher,
@@ -249,7 +249,7 @@ func (server *Server) Run(ctx context.Context, options ...RunOption) error {
 	// URL does not carry one.
 	server.logStartupURLs(scheme, host, port)
 	// 桌面形态(app)在绑定后就拿到浏览器 URL(回环规范化,0.0.0.0 等通配
-	// 地址对浏览器不可达,统一换成 127.0.0.1)。URL 携带的是短时 launch
+	// 地址对浏览器不可达,统一换成 127.0.0.1)。URL 携带的是进程级 launch
 	// ticket,不是长期令牌:它会被交给 xdg-open/rundll32 并进入进程 argv,
 	// 换到 HttpOnly Cookie 后即从地址栏消失。
 	if opts.urlHook != nil {
@@ -424,12 +424,12 @@ func (server *Server) SetupHandlers() http.Handler {
 
 // handleIndex serves the terminal page (vite build 产物,直接透传).
 // A GET /?ticket= exchange mints the HttpOnly session Cookie and redirects
-// to the clean directory URL, so the short-lived ticket leaves the address
+// to the clean directory URL, so the process-scoped ticket leaves the address
 // bar immediately and the durable access token never appears there.
 func (server *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	if values, ok := r.URL.Query()["ticket"]; ok {
 		if len(values) != 1 || !server.validLaunchTicket(values[0]) {
-			http.Error(w, "unauthorized: invalid or expired launch ticket", http.StatusUnauthorized)
+			http.Error(w, "unauthorized: invalid launch ticket", http.StatusUnauthorized)
 			return
 		}
 		server.issueSessionCookie(w)

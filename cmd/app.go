@@ -20,7 +20,7 @@ var appMappings map[string]string
 // buildAppCmd 创建 `gossh app` 子命令(桌面形态)。
 //
 // 服务端能力与 serve 完全一致(同一套 Options 装配,flags 全继承),额外
-// 桌面行为:单实例锁 → 自动开浏览器(短时 ticket → HttpOnly Cookie)→
+// 桌面行为:单实例锁 → 自动开浏览器(进程级 ticket → HttpOnly Cookie)→
 // 托盘常驻 → 开机自启开关。--no-browser 供开机自启条目使用(静默进托盘)。
 func buildAppCmd() *cobra.Command {
 	appCmd := &cobra.Command{
@@ -111,7 +111,7 @@ func runApp(cmd *cobra.Command, args []string) error {
 		return runErr
 	}
 
-	// 首次打开用带 launch ticket 的 URL(短时有效,换 Cookie 后即失效);
+	// 首次打开用带 launch ticket 的 URL(进程存活期间有效,换 Cookie 后即离开地址栏);
 	// 托盘/后续打开用裸 URL,已有 Cookie 时直接进入,没 Cookie 时页面门禁
 	// 要求粘贴令牌。避免把一次性 ticket 留在托盘里。
 	trayURL := trayURLFromLaunch(launchURL)

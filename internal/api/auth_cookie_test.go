@@ -63,7 +63,6 @@ func TestLaunchTicketExchange(t *testing.T) {
 		token:        "0123456789abcdef",
 		options:      &Options{},
 		launchTicket: "0123456789abcdef0123456789abcdef",
-		ticketExpiry: time.Now().Add(time.Minute),
 	}
 
 	r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8040/?ticket="+s.launchTicket, nil)
@@ -96,16 +95,15 @@ func TestLaunchTicketExchange(t *testing.T) {
 	}
 }
 
-func TestLaunchTicketRejectsInvalidAndExpired(t *testing.T) {
+func TestLaunchTicketRejectsInvalid(t *testing.T) {
 	s := &Server{
 		token:        "0123456789abcdef",
 		options:      &Options{},
 		launchTicket: "0123456789abcdef0123456789abcdef",
-		ticketExpiry: time.Now().Add(-time.Second),
 	}
 	for _, target := range []string{
 		"http://127.0.0.1:8040/?ticket=wrong",
-		"http://127.0.0.1:8040/?ticket=" + s.launchTicket,
+		"http://127.0.0.1:8040/?ticket=",
 	} {
 		r := httptest.NewRequest(http.MethodGet, target, nil)
 		w := httptest.NewRecorder()
@@ -124,7 +122,6 @@ func TestTicketExchangeThroughMux(t *testing.T) {
 		token:        "0123456789abcdef",
 		options:      &Options{},
 		launchTicket: "0123456789abcdef0123456789abcdef",
-		ticketExpiry: time.Now().Add(time.Minute),
 	}
 	mux := s.setupHandlers()
 
