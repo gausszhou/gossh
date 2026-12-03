@@ -222,7 +222,7 @@ func (server *Server) Run(ctx context.Context, options ...RunOption) error {
 	// 无头凭据的主机直接就绪;仅浏览器密码的主机保持 pending 等首会话。
 	server.forwardHosts.resumeAll()
 
-	srv := &http.Server{Handler: server.setupHandlers()}
+	srv := newHTTPServer(server.setupHandlers())
 
 	if server.options.PermitWrite {
 		log.Printf("Permitting clients to write input to the sessions.")
@@ -342,6 +342,19 @@ func accessTokenHint(options *Options) string {
 		return utils.Expand(options.TokenFile)
 	default:
 		return "the token printed on the console at startup"
+	}
+}
+
+// newHTTPServer applies the request-deadline posture shared by serve and app.
+// ReadTimeout/WriteTimeout are deliberately left zero: WebSocket connections
+// are hijacked and must keep their own deadlines, while ReadHeaderTimeout
+// bounds the half-open unauthenticated requests that motivated the settings.
+func newHTTPServer(handler http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    64 << 10,
 	}
 }
 
