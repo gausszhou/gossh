@@ -132,7 +132,7 @@
 
 - 地址与令牌来源与 `gossh serve` 一致：先读同一份配置文件（默认
   `~/.gossh/config.json`），再依次被 `--server` / `GOSSH_SERVER`、
-  `--token` / `GOSSH_TOKEN` / `--token-file` 覆盖。默认安装无需任何参数。
+  `--token -`(stdin)/ `GOSSH_TOKEN` / `--token-file` 覆盖；字面量 `--token VALUE` 会被拒绝。默认安装无需任何参数。
 - `--port 0`（随机端口）无法从配置推断地址，报错要求显式 `--server`。
 - 会话定位 `resolveSession`：完整 id → 唯一 id 前缀 → 标题/主机名；前缀或
   名字命中多个则报歧义并列出候选；**省略 `--session` 时若恰好只有一个存活
@@ -182,7 +182,7 @@ terminfo 一致；带修饰的导航键/功能键用 `CSI 1;{mod}{final}` /
 | `destroy` / `kill` | 销毁会话（记录留作历史） | — |
 | `usage` | 一屏打印参考（面向 LLM） | — |
 
-全局参数：`-s/--session`、`--json`、`--server`、`--token`、`--token-file`。
+全局参数：`-s/--session`、`--json`、`--server`、`--token -`、`--token-file`。
 
 ### 3.5 前提与失败提示
 
@@ -190,7 +190,7 @@ terminfo 一致；带修饰的导航键/功能键用 `CSI 1;{mod}{final}` /
   `503`，CLI 附加提示。
 - 写入类（`type`、`press`）依赖 `--permit-write`（默认开）；只读部署 `403`，
   CLI 提示「server was started with --permit-write=false」。
-- `401` 提示检查 `--token` / `GOSSH_TOKEN` / 令牌文件。
+- `401` 提示检查 `--token -` / `GOSSH_TOKEN` / 令牌文件。
 - `wait` 超时：向 stderr 打印错误并 **exit 1**（成功时静默 exit 0），便于作为
   同步原语组合进脚本。
 

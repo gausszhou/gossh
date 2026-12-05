@@ -41,7 +41,7 @@ func buildSessionCmd() *cobra.Command {
 			"sessions live in that server — this CLI is stateless and one-shot.\n\n" +
 			"The address and access token come from the same config file\n" +
 			"`gossh serve` reads (default ~/.gossh/config.json), so a stock setup\n" +
-			"needs no flags; --server / --token (or GOSSH_SERVER / GOSSH_TOKEN)\n" +
+			"needs no flags; --server / --token - (or GOSSH_SERVER / GOSSH_TOKEN)\n" +
 			"override them.\n\n" +
 			"Reading a screen needs the server's screen mirror (--mirror, on by\n" +
 			"default); writing keys needs --permit-write (also on by default).",
@@ -719,7 +719,7 @@ GLOBAL FLAGS:
   -s/--session <id|prefix|title>      Target session; default: the only one alive
   --json                              Emit JSON (default: JSON when piped, text on a TTY)
   --server <url>                      Default: from the config file (~/.gossh/config.json)
-  --token <token>                     Default: GOSSH_TOKEN, then the token file
+  --token -                           Read the token from stdin (literal values are rejected; default: GOSSH_TOKEN, then the token file)
 
 KEYS:  Enter Tab Escape Space Backspace Delete Insert
        Up Down Left Right Home End PageUp PageDown

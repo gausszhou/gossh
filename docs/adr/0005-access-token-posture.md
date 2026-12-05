@@ -7,7 +7,7 @@ gossh 默认只监听 `127.0.0.1`,启动时生成(或从 `~/.gossh/token` 加载
 理由:
 - GoSSH 是 SSH **客户端**,本地进程持有私钥/密码;把服务暴露到局域网等于把全部 SSH 身份暴露给任何能到达端口的人。gotty 的默认(`0.0.0.0` + 允许写入)对"运行已选命令"的工具尚可辩护,对 GoSSH 不可接受。
 - 仅本机监听 + 令牌/Cookie:防局域网偷渡(其他设备连不上);Cookie 用 `SameSite=Strict` 并由服务端校验 `Origin`,跨站页面既拿不到 Cookie 也不能伪造同源请求。
-- 令牌持久化到文件后重启不漂移,仍可被用户以 `--token` 显式替换;浏览器会话由 HttpOnly Cookie 维持,`gossh app` 首次打开无需粘贴。
+- 令牌持久化到文件后重启不漂移,仍可被用户以 `GOSSH_TOKEN` 或令牌文件显式替换(字面量 `--token VALUE` 会被拒绝，因为 argv 对同机其他进程可见);浏览器会话由 HttpOnly Cookie 维持,`gossh app` 首次打开无需粘贴。
 
 代价:新增 Cookie 会话层,需要 `SameSite=Strict` + `Origin` 校验来维持 CSRF 防护;Cookie 的签名密钥来自访问令牌,轮换令牌会让旧浏览器会话失效。
 
