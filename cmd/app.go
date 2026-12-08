@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -111,10 +110,10 @@ func runApp(cmd *cobra.Command, args []string) error {
 		return runErr
 	}
 
-	// 首次打开用带 launch ticket 的 URL(进程存活期间有效,换 Cookie 后即离开地址栏);
-	// 托盘/后续打开用裸 URL,已有 Cookie 时直接进入,没 Cookie 时页面门禁
-	// 要求粘贴令牌。避免把一次性 ticket 留在托盘里。
-	trayURL := trayURLFromLaunch(launchURL)
+	// launch ticket 是进程级、可复用的:首次打开和托盘/后续打开都用它。
+	// 这样 --no-browser/autostart 下第一次点托盘也能完成 ticket→Cookie 交接,
+	// 而不是落到裸 URL 的令牌门禁。
+	trayURL := launchURL
 
 	if !noBrowser {
 		if oerr := desktop.OpenBrowser(launchURL); oerr != nil {
@@ -139,16 +138,6 @@ func runApp(cmd *cobra.Command, args []string) error {
 		return runErr
 	}
 	return nil
-}
-
-// trayURLFromLaunch drops the one-shot launch ticket before the URL is
-// stored in the tray menu. Later tray openings use the bare URL and rely on
-// the HttpOnly Cookie set by the first handoff (or the page token gate).
-func trayURLFromLaunch(launchURL string) string {
-	if i := strings.IndexByte(launchURL, '?'); i >= 0 {
-		return launchURL[:i]
-	}
-	return launchURL
 }
 
 // uiURLFromOptions 第二实例拼 UI URL:端口来自配置(与运行中实例同源)。
