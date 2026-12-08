@@ -65,7 +65,13 @@ func setupLogFile(path string) error {
 		return fmt.Errorf("failed to secure log file `%s`: %w", logPath, err)
 	}
 
-	log.SetOutput(io.MultiWriter(os.Stderr, file))
+	if os.Getenv(backgroundChildEnv) == "1" {
+		// The background parent already points the child's stderr at this
+		// file; adding the console writer here would duplicate every line.
+		log.SetOutput(file)
+	} else {
+		log.SetOutput(io.MultiWriter(os.Stderr, file))
+	}
 	log.Printf("Server log file: %s", logPath)
 	return nil
 }
@@ -108,10 +114,15 @@ func buildServeCmd() *cobra.Command {
 		panic(err)
 	}
 
+	serveCmd.Flags().Bool("background", false, "Detach and run in the background; logs go to --log-file")
 	return serveCmd
 }
 
 func runServe(cmd *cobra.Command, args []string) error {
+	if background, _ := cmd.Flags().GetBool("background"); background && os.Getenv(backgroundChildEnv) != "1" {
+		return startBackgroundServe(cmd)
+	}
+
 	srv, err := assembleServer(cmd, mappings)
 	if err != nil {
 		return err

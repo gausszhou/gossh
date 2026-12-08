@@ -70,6 +70,7 @@ make release    # 五平台矩阵 + sha256sums.txt
 ```sh
 gossh serve                          # 默认 127.0.0.1:8040,打印令牌文件路径
 gossh serve --port 0                 # 随机端口
+gossh serve --background             # 后台运行,日志 ~/.gossh/logs/gossh.log
 GOSSH_TOKEN=my-token gossh serve     # 固定令牌
 gossh serve --timeout 3600           # 断开会话存活时间(秒),0 = 永不淘汰
 gossh serve --ws-origin '^http://127\.0\.0\.1'   # 额外限制 WebSocket 来源
