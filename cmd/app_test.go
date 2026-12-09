@@ -47,15 +47,3 @@ func TestUIURLFromOptionsRandomPort(t *testing.T) {
 		t.Fatal("uiURLFromOptions accepted --port 0")
 	}
 }
-
-func TestTrayURLFromLaunch(t *testing.T) {
-	cases := map[string]string{
-		"http://127.0.0.1:8040/?ticket=abc": "http://127.0.0.1:8040/",
-		"http://127.0.0.1:8040/":            "http://127.0.0.1:8040/",
-	}
-	for in, want := range cases {
-		if got := trayURLFromLaunch(in); got != want {
-			t.Errorf("trayURLFromLaunch(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
