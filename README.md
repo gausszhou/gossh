@@ -12,10 +12,13 @@ in the system keyring.
 ```
 gossh serve
 # HTTP server is listening at: http://127.0.0.1:8040
+# Console also prints a one-click login URL:
+#   http://127.0.0.1:8040/?ticket=...
 # Access token: ~/.gossh/token (printed to stderr in memory-only mode)
 ```
 
-Open the printed URL and paste the token. The server only listens on
+Click the ticket URL to exchange it for an HttpOnly Cookie; the durable token
+never enters the log file or the browser address bar. The server only listens on
 `127.0.0.1` and is guarded by an access token — private keys never leave
 the process.
 

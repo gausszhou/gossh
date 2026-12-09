@@ -313,12 +313,29 @@ func (server *Server) Run(ctx context.Context, options ...RunOption) error {
 	return err
 }
 
-// logStartupURLs prints the addresses an operator can open. It deliberately
-// omits the access token: the log file is long-lived and world-readable on
-// upgraded installations, so the token is only referenced by its file.
+// logStartupURLs prints the addresses an operator can open. The persistent
+// log gets the bare URL and the token-file location only: that file is
+// long-lived and can be world-readable on upgraded installations. The
+// clickable login URL goes to stderr (the console) instead, and carries the
+// process-scoped launch ticket rather than the durable access token, so a
+// single click exchanges it for the HttpOnly Cookie without putting the
+// long-lived token into the log.
 func (server *Server) logStartupURLs(scheme, host, port string) {
-	log.Printf("HTTP server is listening at: %s", scheme+"://"+host+":"+port)
+	base := scheme + "://" + net.JoinHostPort(host, port)
+	log.Printf("HTTP server is listening at: %s", base)
 	log.Printf("Open the page and enter the access token from %s", accessTokenHint(server.options))
+
+	// Console-only: never through the logger. In a terminal this is the
+	// clickable login; when stderr is redirected the operator already opted
+	// into that exposure.
+	loginHost := host
+	if loginHost == "" || loginHost == "0.0.0.0" || loginHost == "::" {
+		loginHost = "127.0.0.1"
+	}
+	if server.launchTicket != "" {
+		loginURL := fmt.Sprintf("%s://%s/?ticket=%s", scheme, net.JoinHostPort(loginHost, port), server.launchTicket)
+		fmt.Fprintf(os.Stderr, "Open the page (one click; exchanges a process-scoped ticket for an HttpOnly Cookie): %s\n", loginURL)
+	}
 
 	// Memory-only mode (--token-file "") has no file to point at. Print the
 	// token to stderr only, never through the logger, so it cannot land in
@@ -329,7 +346,7 @@ func (server *Server) logStartupURLs(scheme, host, port string) {
 
 	if server.options.Address == "0.0.0.0" || server.options.Address == "::" {
 		for _, address := range listAddresses() {
-			log.Printf("Alternative URL: %s://%s:%s/", scheme, address, port)
+			log.Printf("Alternative URL: %s://%s/", scheme, net.JoinHostPort(address, port))
 		}
 	}
 }

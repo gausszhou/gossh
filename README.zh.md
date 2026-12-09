@@ -10,10 +10,12 @@
 ```
 gossh serve
 # HTTP server is listening at: http://127.0.0.1:8040
+# 控制台还会打印可直接点击的登录 URL:
+#   http://127.0.0.1:8040/?ticket=...
 # 访问令牌: ~/.gossh/token(内存模式会在 stderr 打印)
 ```
 
-打开浏览器地址并粘贴令牌即可使用。整个服务只监听本机,令牌护体——私钥不出进程。
+点击 ticket URL 即可换取 HttpOnly Cookie;长期令牌不会进入日志文件或浏览器地址栏。整个服务只监听本机,令牌护体——私钥不出进程。
 
 ## 特性
 
