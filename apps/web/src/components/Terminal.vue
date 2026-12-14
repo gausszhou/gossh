@@ -13,11 +13,16 @@ import { ImageAddon } from '@xterm/addon-image'
 import '@xterm/xterm/css/xterm.css'
 import { currentTheme, onThemeChange, type Theme } from '../utils/theme'
 import { useXTermClipboard, loadClipboardAddon } from '../utils/clipboard'
+import { installImagePaste } from '../utils/image-paste'
 
 const props = defineProps<{
     // 使用 DOM 渲染器而非 WebGL:图形协议图片(image addon)在 DOM
     // 渲染器下以 img 元素渲染,截图/合成最稳(capture 渲染页用)。
     domRenderer?: boolean
+    // 把浏览器粘贴的图片暂存到会话主机并返回其绝对路径。没有提供时
+    // 保持原生行为(剪贴板里的图片会被 xterm 忽略)。由 TerminalPane 注入,
+    // 终端组件本身不依赖会话 API。
+    uploadPastedImage?: (image: Blob) => Promise<string>
 }>()
 
 const emit = defineEmits<{
@@ -40,6 +45,8 @@ let resizeObserver: ResizeObserver | null = null
 // 同一帧内的多次触发合并成一次 fit(句柄 0 表示当前没有待执行的帧)
 let fitRaf = 0
 let unsubscribeTheme: (() => void) | null = null
+// 浏览器图片粘贴监听(xterm 根元素捕获阶段)的卸载函数
+let disposeImagePaste: (() => void) | null = null
 
 // 终端内部配色跟随亮/暗主题(与页面 CSS 变量一致)。暗色终端面取
 // #0c0c0c(Windows Terminal Campbell 底色),比编辑器面 #1f1f1f 更深。
@@ -105,6 +112,11 @@ onMounted(() => {
 
   // 复制/粘贴快捷键(Ctrl+Shift+C/V、Ctrl+C 选区复制、Ctrl+V 粘贴)
   useXTermClipboard(term)
+  if (props.uploadPastedImage) {
+    disposeImagePaste = installImagePaste(term, {
+      upload: async (image) => ({ path: await props.uploadPastedImage!(image) }),
+    })
+  }
 
   // 程序设置的终端标题(OSC 0/2,如 vim 的 "vim - file"):
   // xterm 解析后经 onTitleChange 上报,上层据此更新页签标题
@@ -148,6 +160,8 @@ onBeforeUnmount(() => {
   if (fitRaf) cancelAnimationFrame(fitRaf)
   fitRaf = 0
   unsubscribeTheme?.()
+  disposeImagePaste?.()
+  disposeImagePaste = null
   term?.dispose()
 })
 

@@ -19,6 +19,7 @@
       @conn="(c) => emit('conn', c)"
       @tab-title="(ti) => emit('tab-title', ti)"
       @credential-required="(msg) => emit('credential-required', msg)"
+      @paste-error="(msg) => emit('paste-error', msg)"
     />
   </div>
 </template>
@@ -43,6 +44,7 @@ const emit = defineEmits<{
     (e: 'conn', connected: boolean): void
     (e: 'tab-title', title: string): void
     (e: 'credential-required', message: string): void
+    (e: 'paste-error', message: string): void
 }>()
 
 // 延迟颜色分级:绿(<30ms) / 黄(30~100ms) / 红(≥100ms)

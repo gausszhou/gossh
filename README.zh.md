@@ -25,6 +25,14 @@ gossh serve
 - **凭据**:私钥文件路径引用、ssh-agent、密码;密码与密钥口令经系统 keyring
   (Linux Secret Service / macOS Keychain / Windows Credential Manager)加密保存,
   无 keyring 守护进程时自动回退为内存保存
+- **粘贴图片**:在终端里 Ctrl/Cmd+V 粘贴剪贴板中的图片时,把图片暂存到会话
+  所在主机(本地服务器或 SSH 主机),再把绝对路径粘贴进终端(剪贴板同时带
+  文本时也按图片处理,与 opencode 读取剪贴板的优先级一致);opencode 等支持
+  路径粘贴的 TUI 会把它读成附件。文件位于 `~/.gossh/pasted`(本地服务器)或
+  远端用户的 `$HOME/.gossh/pasted`,保留 7 天后随下次粘贴清理;支持
+  PNG/JPEG/GIF/WebP,上限 20 MB。SSH 暂存会额外开一条 exec 通道,要求远端
+  有 POSIX `sh`、可写的 `$HOME` 与支持 `-exec` 的 `find`;Windows OpenSSH、
+  受限 shell(`ForceCommand`)与 `MaxSessions 1` 的主机会失败并提示粘贴错误
 - **主机密钥**:TOFU 信任管理(`~/.gossh/known_hosts`),指纹变更即拒绝连接
 - **端口转发**:local / remote / dynamic(SOCKS5);主机级转发跑在主机专属的
   转发连接上,**不随会话生灭**——关终端页签/销毁会话转发仍在,断线自动

@@ -1,7 +1,12 @@
 <template>
   <div class="terminal-pane">
     <!-- 纯净的 xterm:无头部、无边框、无任何修饰 -->
-    <Terminal ref="terminalRef" class="pane-terminal" @title="onProgramTitle" />
+    <Terminal
+      ref="terminalRef"
+      class="pane-terminal"
+      :upload-pasted-image="uploadPastedImage"
+      @title="onProgramTitle"
+    />
 
     <!-- 断开 / 会话消失:VSCode 风格弹窗(异常态提示,正常态不出现) -->
     <div
@@ -30,7 +35,7 @@
 import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import Terminal from './Terminal.vue'
 import { openTerminalWS, type TermHandle, type WSWrapper } from '../utils/ws'
-import { probeSession, APIError, createSession, isCredentialError } from '../utils/api'
+import { probeSession, APIError, createSession, isCredentialError, uploadSessionImage } from '../utils/api'
 import type { SessionResolution } from '../utils/session-channel'
 import { t } from '../utils/i18n'
 import { logger } from '../utils/logger'
@@ -53,11 +58,26 @@ const emit = defineEmits<{
     (e: 'tab-title', title: string): void
     // 重建会话时缺少凭据(密码/口令):上层弹凭据框,成功后再 reattach
     (e: 'credential-required', message: string): void
+    // 浏览器图片粘贴失败(上传/远端写文件失败):上层用 toast 提示
+    (e: 'paste-error', message: string): void
 }>()
 
 // onProgramTitle:程序标题 → 上层(App 更新页签标题 + 清单)
 function onProgramTitle(title: string) {
     emit('tab-title', title)
+}
+
+// uploadPastedImage 把浏览器剪贴板图片暂存到会话主机。失败时向上抛 toast,
+// 并把错误继续交给 Terminal 记录;成功返回绝对路径供终端粘贴。
+async function uploadPastedImage(image: Blob): Promise<string> {
+    try {
+        const saved = await uploadSessionImage(props.sessionId, image)
+        return saved.path
+    } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        emit('paste-error', message)
+        throw err
+    }
 }
 
 type ConnState = 'connecting' | 'connected' | 'disconnected' | 'gone'

@@ -31,6 +31,17 @@ the process.
   and key passphrases are stored encrypted in the system keyring
   (Linux Secret Service / macOS Keychain / Windows Credential Manager),
   falling back to in-memory only when no keyring daemon is available
+- **Paste images**: Ctrl/Cmd+V with an image on the browser clipboard saves
+  it on the session host and pastes its absolute path into the terminal
+  (images win when the clipboard also carries text, matching opencode's
+  clipboard read order). Path-aware TUIs such as opencode turn that path
+  into an attachment. Files are staged under `~/.gossh/pasted` (local
+  server) or the remote user's `$HOME/.gossh/pasted` (SSH), kept for 7 days
+  and pruned opportunistically; PNG/JPEG/GIF/WebP up to 20 MB are accepted.
+  SSH staging uses an extra exec channel and requires a POSIX `sh`, a
+  writable `$HOME` and `find -exec`; Windows OpenSSH, restricted shells
+  (`ForceCommand`) and hosts with `MaxSessions 1` are unsupported and show
+  a paste error
 - **Host keys**: TOFU trust management (`~/.gossh/known_hosts`); a
   changed key refuses the connection
 - **Port forwards**: local / remote / dynamic (SOCKS5); host-level

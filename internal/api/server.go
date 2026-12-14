@@ -396,6 +396,9 @@ func (server *Server) setupHandlers() http.Handler {
 	apiMux.HandleFunc("DELETE /api/sessions/{id}", server.handleDeleteSession)
 	apiMux.HandleFunc("POST /api/sessions/{id}/resize", server.handleResizeSession)
 	apiMux.HandleFunc("POST /api/sessions/{id}/signal", server.handleSignalSession)
+	// Stage a browser-pasted image on the session host and return its path
+	// (the browser then pastes that path into the PTY). See paste_handler.go.
+	apiMux.HandleFunc("POST /api/sessions/{id}/paste-image", server.handlePasteImage)
 
 	// REST API — agent driving (backed by the screen mirror)
 	apiMux.HandleFunc("GET /api/sessions/{id}/screen", server.handleGetScreen)
