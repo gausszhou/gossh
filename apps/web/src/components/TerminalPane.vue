@@ -67,7 +67,7 @@ function onProgramTitle(title: string) {
     emit('tab-title', title)
 }
 
-// uploadPastedImage 把浏览器剪贴板图片暂存到会话主机。失败时向上抛 toast,
+// uploadPastedImage 把浏览器剪贴板图片暂存到会话运行的位置。失败时向上抛 toast,
 // 并把错误继续交给 Terminal 记录;成功返回绝对路径供终端粘贴。
 async function uploadPastedImage(image: Blob): Promise<string> {
     try {

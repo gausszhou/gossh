@@ -1,4 +1,4 @@
-// 浏览器剪贴板图片 → 会话主机上的文件 → 粘贴该文件的路径。
+// 浏览器剪贴板图片 → 会话运行位置上的文件 → 粘贴该文件的路径。
 //
 // 浏览器剪贴板对 PTY 里的程序不可见(SSH 远端更是如此),而 PTY 输入只有
 // 字节流、没有图片语义。opencode 等 TUI 支持「粘贴本机文件路径 → 读成
@@ -12,10 +12,8 @@ import type { Terminal } from '@xterm/xterm'
 import { logger } from './logger'
 
 export interface ImagePasteOptions {
-    // upload 把图片暂存到会话所在机器,返回该机器上的绝对路径。
-    upload(image: Blob): Promise<{ path: string }>
-    // onError 用于把失败反馈给界面(可选)。
-    onError?(error: unknown): void
+    // upload 把图片暂存到会话运行的位置,返回该位置上的绝对路径。
+    upload(image: Blob): Promise<string>
 }
 
 // findPastedImage 取出 paste 事件里的图片文件。
@@ -49,13 +47,12 @@ export function installImagePaste(term: Terminal, opts: ImagePasteOptions): () =
         queue = queue.then(async () => {
             if (disposed) return
             try {
-                const { path } = await opts.upload(image)
+                const path = await opts.upload(image)
                 if (disposed || !path) return
                 logger.info('paste', 'image %s (%s) staged as %s', image.name || 'clipboard', image.type, path)
                 term.paste(path)
             } catch (err) {
                 logger.warn('paste', 'image upload failed: %s', err)
-                opts.onError?.(err)
             }
         })
     }

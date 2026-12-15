@@ -32,7 +32,8 @@ the process.
   (Linux Secret Service / macOS Keychain / Windows Credential Manager),
   falling back to in-memory only when no keyring daemon is available
 - **Paste images**: Ctrl/Cmd+V with an image on the browser clipboard saves
-  it on the session host and pastes its absolute path into the terminal
+  it where the session runs (local server or remote host) and pastes its
+  absolute path into the terminal
   (images win when the clipboard also carries text, matching opencode's
   clipboard read order). Path-aware TUIs such as opencode turn that path
   into an attachment. Files are staged under `~/.gossh/pasted` (local

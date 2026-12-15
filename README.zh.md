@@ -26,7 +26,7 @@ gossh serve
   (Linux Secret Service / macOS Keychain / Windows Credential Manager)加密保存,
   无 keyring 守护进程时自动回退为内存保存
 - **粘贴图片**:在终端里 Ctrl/Cmd+V 粘贴剪贴板中的图片时,把图片暂存到会话
-  所在主机(本地服务器或 SSH 主机),再把绝对路径粘贴进终端(剪贴板同时带
+  运行的位置(本地服务器或远端主机),再把绝对路径粘贴进终端(剪贴板同时带
   文本时也按图片处理,与 opencode 读取剪贴板的优先级一致);opencode 等支持
   路径粘贴的 TUI 会把它读成附件。文件位于 `~/.gossh/pasted`(本地服务器)或
   远端用户的 `$HOME/.gossh/pasted`,保留 7 天后随下次粘贴清理;支持

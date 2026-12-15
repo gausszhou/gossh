@@ -19,7 +19,7 @@ const props = defineProps<{
     // 使用 DOM 渲染器而非 WebGL:图形协议图片(image addon)在 DOM
     // 渲染器下以 img 元素渲染,截图/合成最稳(capture 渲染页用)。
     domRenderer?: boolean
-    // 把浏览器粘贴的图片暂存到会话主机并返回其绝对路径。没有提供时
+    // 把浏览器粘贴的图片暂存到会话运行的位置并返回其绝对路径。没有提供时
     // 保持原生行为(剪贴板里的图片会被 xterm 忽略)。由 TerminalPane 注入,
     // 终端组件本身不依赖会话 API。
     uploadPastedImage?: (image: Blob) => Promise<string>
@@ -114,7 +114,7 @@ onMounted(() => {
   useXTermClipboard(term)
   if (props.uploadPastedImage) {
     disposeImagePaste = installImagePaste(term, {
-      upload: async (image) => ({ path: await props.uploadPastedImage!(image) }),
+      upload: (image) => props.uploadPastedImage!(image),
     })
   }
 

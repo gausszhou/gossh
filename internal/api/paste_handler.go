@@ -18,7 +18,7 @@ import (
 	"github.com/gausszhou/gossh/internal/session"
 )
 
-// Browser image paste → file on the session host → pasted path.
+// Browser image paste → file where the session runs → pasted path.
 //
 // The browser clipboard is not visible to programs running in a session:
 // a TUI on a remote (or even local) host cannot read it, and PTY input is
@@ -53,9 +53,13 @@ type pasteImageResponse struct {
 	Path string `json:"path"`
 }
 
+func writePastedImageTooLarge(w http.ResponseWriter) {
+	writeError(w, http.StatusRequestEntityTooLarge, "image is too large (20 MB max)")
+}
+
 // handlePasteImage implements POST /api/sessions/{id}/paste-image.
-// Body is the raw image; the response is its absolute path on the machine
-// where the session runs. The frontend then pastes that path into the PTY.
+// Body is the raw image; the response is its absolute path where the
+// session runs. The frontend then pastes that path into the PTY.
 func (server *Server) handlePasteImage(w http.ResponseWriter, r *http.Request) {
 	if !server.options.PermitWrite {
 		writeError(w, http.StatusForbidden, "write is disabled (--permit-write=false)")
@@ -72,7 +76,7 @@ func (server *Server) handlePasteImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.ContentLength > maxPastedImageBytes {
-		writeError(w, http.StatusRequestEntityTooLarge, "image is too large (20 MB max)")
+		writePastedImageTooLarge(w)
 		return
 	}
 
@@ -86,13 +90,13 @@ func (server *Server) handlePasteImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(data) > maxPastedImageBytes {
-		writeError(w, http.StatusRequestEntityTooLarge, "image is too large (20 MB max)")
+		writePastedImageTooLarge(w)
 		return
 	}
 
 	// Sniff the bytes instead of trusting the browser-supplied Content-Type:
 	// the extension we hand to opencode must match the real content, and
-	// the endpoint must not write arbitrary data into the session host.
+	// the endpoint must not write arbitrary data into the session's environment.
 	contentType := http.DetectContentType(data)
 	ext, ok := pastedImageExt[contentType]
 	if !ok {
@@ -115,7 +119,7 @@ func (server *Server) handlePasteImage(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		log.Printf("Failed to save pasted image for session %s: %s", sess.ID(), err)
-		writeError(w, http.StatusBadGateway, "failed to save image on the session host")
+		writeError(w, http.StatusBadGateway, "failed to save image for the session")
 		return
 	}
 
@@ -134,8 +138,8 @@ func newPastedImageName(ext string) (string, error) {
 }
 
 // pastedImageDir is the per-user staging directory on the machine that runs
-// the gossh server (the local server's host). It is separate from the
-// inventory so clearing it can never lose user configuration.
+// the gossh server (the local server). It is separate from the inventory so
+// clearing it can never lose user configuration.
 func pastedImageDir() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -212,13 +216,13 @@ func savePastedImageRemote(sess *session.Session, name string, data []byte) (str
 	sshSess.Stdout = &stdout
 	sshSess.Stderr = &stderr
 
-	script := `d="${HOME:?}/.gossh/pasted"
+	script := fmt.Sprintf(`d="${HOME:?}/.gossh/pasted"
 umask 077
 mkdir -p "$d" || exit 1
-p="$d/` + name + `"
+p="$d/%s"
 cat > "$p" || exit 1
-find "$d" -maxdepth 1 -type f -name "paste-*" -mmin +10080 -exec rm -f {} + 2>/dev/null || true
-printf "%s" "$p"`
+find "$d" -maxdepth 1 -type f -name "paste-*" -mmin +%d -exec rm -f {} + 2>/dev/null || true
+printf "%%s" "$p"`, name, int(pastedImageRetention/time.Minute))
 	// name is generated locally and contains no single quotes, so the
 	// script is safe to single-quote for the user's login shell. Running it
 	// under sh avoids depending on that shell's syntax.

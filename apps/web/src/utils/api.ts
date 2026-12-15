@@ -206,8 +206,8 @@ export async function updateSessionTitle(id: string, title: string): Promise<voi
     }
 }
 
-// uploadSessionImage 把浏览器剪贴板里的图片暂存到会话所在机器,返回
-// 该机器上的绝对路径。调用方随后把路径粘进终端(opencode 等支持路径粘贴
+// uploadSessionImage 把浏览器剪贴板里的图片暂存到会话运行的位置,返回
+// 该位置上的绝对路径。调用方随后把路径粘进终端(opencode 等支持路径粘贴
 // 的 TUI 会把它转成附件)。图片字节不能再走 WS 输入帧:多路复用帧只有
 // 16 位长度(≤64KB),而且 PTY 本身没有图片语义。
 export interface PastedImage {
