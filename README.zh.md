@@ -22,6 +22,10 @@ gossh serve
 - **主机清单**:CRUD
 - **多会话页签**:SSH 会话页签可左右拖拽排序,顺序按设备持久化
   (localStorage `gossh.tabOrder`)
+- **两段延时**:顶部设置按钮旁显示浏览器 ↔ gossh 服务端(共享 WebSocket)的
+  往返延时;每个 SSH 会话工具条另显示 gossh 服务端 ↔ 主机的往返延时。两段
+  均为独立测量、每 5 秒刷新、不求和,未知时显示 `—`;本地服务器没有 SSH
+  第二段
 - **凭据**:私钥文件路径引用、ssh-agent、密码;密码与密钥口令经系统 keyring
   (Linux Secret Service / macOS Keychain / Windows Credential Manager)加密保存,
   无 keyring 守护进程时自动回退为内存保存
@@ -254,7 +258,7 @@ apps/web            Vue3 + Vite + xterm.js(页签/主机列表)
 ```sh
 make install   # pnpm install
 make build     # 前端 + static + ./build/gossh
-make test      # go vet + gofmt + go test(含搬迁自 gotty 的核心测试)
+make test      # go vet + gofmt + go test + 前端延时单测
 make release   # linux/amd64+arm64, darwin/amd64+arm64, windows/amd64
 scripts/build-local.ps1   # Windows:一键构建 + 安装到 ~/.local/bin
 scripts/build-local.sh    # 同上,sh 版:Git Bash / Linux / macOS

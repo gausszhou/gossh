@@ -34,6 +34,10 @@ type stubTerminal struct {
 	resizes  [][2]int
 	signals  []syscall.Signal
 	closedCh chan struct{}
+
+	// HostLatencyReporter (second latency segment) test controls.
+	latency        terminal.HostLatency
+	latencyHandler func(terminal.HostLatency)
 }
 
 func newStubTerminal(name string) *stubTerminal {
@@ -86,6 +90,30 @@ func (s *stubTerminal) Args() []string  { return nil }
 func (s *stubTerminal) PID() int        { return 0 }
 func (s *stubTerminal) WindowTitleVariables() map[string]interface{} {
 	return map[string]interface{}{"host": s.name}
+}
+
+func (s *stubTerminal) HostLatency() terminal.HostLatency {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.latency
+}
+
+func (s *stubTerminal) SetHostLatencyHandler(fn func(terminal.HostLatency)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.latencyHandler = fn
+}
+
+// reportHostLatency simulates a probe result and notifies the session layer.
+func (s *stubTerminal) reportHostLatency(ms int, ok bool) {
+	lat := terminal.HostLatency{MS: ms, OK: ok}
+	s.mu.Lock()
+	s.latency = lat
+	fn := s.latencyHandler
+	s.mu.Unlock()
+	if fn != nil {
+		fn(lat)
+	}
 }
 
 // newTestServer builds a server with an in-memory inventory (one host h1)

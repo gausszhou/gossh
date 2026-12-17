@@ -47,6 +47,27 @@ func TestEncodeReplayDone(t *testing.T) {
 	}
 }
 
+func TestEncodeHostLatency(t *testing.T) {
+	frame := EncodeHostLatency(42)
+	if len(frame) == 0 || frame[0] != SetHostLatency {
+		t.Fatalf("unexpected latency frame: %v", frame)
+	}
+	var ms int
+	if err := json.Unmarshal(frame[1:], &ms); err != nil {
+		t.Fatalf("failed to unmarshal latency payload: %s", err)
+	}
+	if ms != 42 {
+		t.Fatalf("unexpected latency: %d", ms)
+	}
+}
+
+func TestEncodeHostLatencyUnknown(t *testing.T) {
+	frame := EncodeHostLatencyUnknown()
+	if len(frame) != 1 || frame[0] != SetHostLatency {
+		t.Fatalf("unexpected unknown-latency frame: %v", frame)
+	}
+}
+
 func TestDecodeClientFrame(t *testing.T) {
 	cases := []struct {
 		name    string

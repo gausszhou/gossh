@@ -454,6 +454,56 @@ func TestMultiplexedAttachIsIdempotent(t *testing.T) {
 	}
 }
 
+// The server-to-host RTT (second latency segment) travels as a session-level
+// '7' frame: a cached value is replayed during attach, later probe results
+// are pushed to the attached client, and an unknown result arrives as an
+// empty payload.
+func TestMultiplexedSessionPushesHostLatency(t *testing.T) {
+	ts, _, sink := newTestServer(t, nil)
+	id := createSession(t, ts, `{"host_id":"h1"}`)["id"].(string)
+	stub := sink.byIndex(0)
+	if stub == nil {
+		t.Fatal("session terminal was not created")
+	}
+
+	// Measure before attach: the attach handshake must replay the cached value.
+	stub.reportHostLatency(18, true)
+
+	conn := dialMultiplexed(t, ts)
+	sendRouted(t, conn, id, terminal.Attach, nil)
+	attachOK := readRoutedUntil(t, conn, func(f terminal.RoutedFrame) bool {
+		return f.SessionID == id && f.Type == terminal.AttachOK
+	}, "AttachOK")
+	_ = attachOK
+	latencyFrame := readRoutedUntil(t, conn, func(f terminal.RoutedFrame) bool {
+		return f.SessionID == id && f.Type == terminal.SetHostLatency
+	}, "cached SetHostLatency")
+	if string(latencyFrame.Payload) != "18" {
+		t.Fatalf("cached latency payload = %q, want 18", latencyFrame.Payload)
+	}
+	readRoutedUntil(t, conn, func(f terminal.RoutedFrame) bool {
+		return f.SessionID == id && f.Type == terminal.SetReplayDone
+	}, "SetReplayDone")
+
+	// Live update after attach.
+	stub.reportHostLatency(42, true)
+	latencyFrame = readRoutedUntil(t, conn, func(f terminal.RoutedFrame) bool {
+		return f.SessionID == id && f.Type == terminal.SetHostLatency
+	}, "live SetHostLatency")
+	if string(latencyFrame.Payload) != "42" {
+		t.Fatalf("live latency payload = %q, want 42", latencyFrame.Payload)
+	}
+
+	// A failed/timed-out probe clears the displayed value.
+	stub.reportHostLatency(0, false)
+	latencyFrame = readRoutedUntil(t, conn, func(f terminal.RoutedFrame) bool {
+		return f.SessionID == id && f.Type == terminal.SetHostLatency
+	}, "unknown SetHostLatency")
+	if len(latencyFrame.Payload) != 0 {
+		t.Fatalf("unknown latency payload = %v, want empty", latencyFrame.Payload)
+	}
+}
+
 // Detach releases the channel the client asked to drop; the session itself
 // keeps running on the server.
 func TestMultiplexedDetachReleasesTheSession(t *testing.T) {

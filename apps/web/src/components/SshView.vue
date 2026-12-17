@@ -1,10 +1,15 @@
 <template>
   <div class="ssh-view">
-    <!-- 会话工具条:主机标识 + 实时延迟(SSH 属于轻量工具条,尽量不占高度) -->
+    <!-- 会话工具条:主机标识 + 服务端↔主机延时(第一段 WS 延时在顶部工具条) -->
     <div class="ssh-toolbar">
       <span class="ssh-host" :title="hostLabel">{{ hostLabel }}</span>
-      <span v-if="latency != null" class="net-status" :class="netClass" :title="t('tab.latency')">
-        {{ latency }}ms
+      <span
+        v-if="!isLocal"
+        class="net-status"
+        :class="hostNetClass"
+        :title="hostLatencyTitle"
+      >
+        {{ hostLatencyText }}
       </span>
     </div>
 
@@ -15,7 +20,7 @@
       :host-id="hostId"
       :active="active"
       @close="emit('close')"
-      @latency="(ms) => emit('latency', ms)"
+      @host-latency="(ms) => emit('host-latency', ms)"
       @conn="(c) => emit('conn', c)"
       @tab-title="(ti) => emit('tab-title', ti)"
       @credential-required="(msg) => emit('credential-required', msg)"
@@ -28,6 +33,7 @@
 import { computed, ref } from 'vue'
 import TerminalPane from './TerminalPane.vue'
 import { t } from '../utils/i18n'
+import { formatLatency, latencyClass, latencyTitleKey } from '../utils/latency'
 
 const props = defineProps<{
     sessionId: string
@@ -35,26 +41,32 @@ const props = defineProps<{
     // "user@addr[:port]" 展示串
     hostLabel: string
     active?: boolean
-    latency?: number | null
+    // 第二段:服务端 ↔ 主机 RTT(ms);null 为未知。
+    hostLatency?: number | null
 }>()
 
 const emit = defineEmits<{
     (e: 'close'): void
-    (e: 'latency', ms: number | null): void
+    (e: 'host-latency', ms: number | null): void
     (e: 'conn', connected: boolean): void
     (e: 'tab-title', title: string): void
     (e: 'credential-required', message: string): void
     (e: 'paste-error', message: string): void
 }>()
 
-// 延迟颜色分级:绿(<30ms) / 黄(30~100ms) / 红(≥100ms)
-const netClass = computed(() => {
-    const l = props.latency
-    if (l == null) return ''
-    if (l < 30) return 'net-good'
-    if (l < 100) return 'net-fair'
-    return 'net-bad'
-})
+// 本地服务器没有 SSH 连接,不存在第二段延时。
+const isLocal = computed(() => props.hostId === 'local')
+
+// 延时颜色分级与文案:与第一段共用同一套阈值和格式(见 utils/latency.ts)
+const hostNetClass = computed(() => latencyClass(props.hostLatency))
+
+const hostLatencyText = computed(() =>
+    formatLatency(props.hostLatency, 'tab.hostBadge', 'tab.hostBadgeUnknown', t),
+)
+
+const hostLatencyTitle = computed(() =>
+    t(latencyTitleKey(props.hostLatency, 'tab.hostLatency', 'tab.hostLatencyUnknown')),
+)
 
 // 供上层在凭据重建成功后触发重连
 const paneRef = ref<InstanceType<typeof TerminalPane>>()
@@ -95,27 +107,6 @@ defineExpose({ reattach })
     overflow: hidden;
     text-overflow: ellipsis;
     min-width: 0;
-}
-
-.net-status {
-    flex: 0 0 auto;
-    font-family: 'SF Mono', Consolas, 'DejaVu Sans Mono', monospace;
-    font-size: 11px;
-    padding: 1px 6px;
-    border-radius: var(--radius-sm);
-    background: color-mix(in srgb, currentColor 12%, transparent);
-}
-
-.net-good {
-    color: var(--net-good);
-}
-
-.net-fair {
-    color: var(--net-fair);
-}
-
-.net-bad {
-    color: var(--net-bad);
 }
 
 .ssh-pane {

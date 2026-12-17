@@ -37,6 +37,13 @@
 
     <!-- 右侧工具体栏:设置(新建主机已迁至左侧主机列表) -->
     <div class="tab-actions">
+      <span
+        class="net-status ws-latency"
+        :class="wsClass"
+        :title="wsLatencyTitle"
+      >
+        {{ wsLatencyText }}
+      </span>
       <button class="icon-btn" :title="t('tab.settings')" @click="emit('settings')">
         <Settings :size="15" />
       </button>
@@ -45,10 +52,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onBeforeUnmount } from 'vue'
+import { computed, ref, onBeforeUnmount } from 'vue'
 import { PanelLeftClose, PanelLeftOpen, Settings, X } from 'lucide-vue-next'
 import { t } from '../utils/i18n'
 import { logger } from '../utils/logger'
+import { formatLatency, latencyClass, latencyTitleKey } from '../utils/latency'
 import type { AppTab } from '../utils/types'
 
 const props = defineProps<{
@@ -56,6 +64,8 @@ const props = defineProps<{
     activeId?: string
     // 主机列表是否已折叠(切换按钮的方向提示)
     collapsed?: boolean
+    // 第一段延时:浏览器 ↔ gossh 服务端的共享 WS 往返 RTT(ms);null 未知
+    wsLatency?: number | null
 }>()
 
 const emit = defineEmits<{
@@ -71,6 +81,17 @@ function stateClass(tab: AppTab): string {
     if (tab.alive === false) return 'dot-dead'
     return 'dot-idle'
 }
+
+// 第一段 WS 延时:两段共用颜色分级与文案格式
+const wsClass = computed(() => latencyClass(props.wsLatency))
+
+const wsLatencyText = computed(() =>
+    formatLatency(props.wsLatency, 'tab.wsBadge', 'tab.wsBadgeUnknown', t),
+)
+
+const wsLatencyTitle = computed(() =>
+    t(latencyTitleKey(props.wsLatency, 'tab.wsLatency', 'tab.wsLatencyUnknown')),
+)
 
 // ── 拖拽排序 ──
 // dragId:正在拖拽的页签 id;dropIndex:当前悬停插入位置(0..tabs.length)。
@@ -306,6 +327,10 @@ onBeforeUnmount(() => {
     position: sticky;
     right: 0;
     background: var(--bg-bar);
+}
+
+.ws-latency {
+    margin-right: 4px;
 }
 
 /* 折叠态:展开入口固定在页签栏最左,滚动时保持可见 */

@@ -35,6 +35,10 @@ const (
 	SetPreferences = '4'
 	// SetReconnect tells the client to reconnect after disconnection.
 	SetReconnect = '5'
+	// SetHostLatency reports the server-to-host RTT in milliseconds as a
+	// JSON number. An empty payload means the measurement is currently
+	// unknown (for example the first probe timed out).
+	SetHostLatency = '7'
 	// SetReplayDone is sent right after the attach-time init frames. It is
 	// the handshake marker after which the client may forward input: xterm
 	// auto-generates answers for terminal queries (DSR/DECRQM/OSC) it sees
@@ -78,6 +82,21 @@ func EncodePreferences(prefs []byte) []byte {
 func EncodeReconnect(seconds int) []byte {
 	payload, _ := json.Marshal(seconds)
 	return EncodeFrame(SetReconnect, payload)
+}
+
+// EncodeHostLatency builds a SetHostLatency frame for the server-to-host RTT.
+func EncodeHostLatency(ms int) []byte {
+	if ms < 0 {
+		ms = 0
+	}
+	payload, _ := json.Marshal(ms)
+	return EncodeFrame(SetHostLatency, payload)
+}
+
+// EncodeHostLatencyUnknown builds an empty SetHostLatency frame that clears
+// the displayed server-to-host RTT (the probe timed out or failed).
+func EncodeHostLatencyUnknown() []byte {
+	return []byte{SetHostLatency}
 }
 
 // EncodeReplayDone builds an empty-byte SetReplayDone frame.

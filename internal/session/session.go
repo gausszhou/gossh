@@ -160,6 +160,16 @@ type Session struct {
 	// replies would corrupt the program state). Disabled with
 	// --answer-queries=false.
 	answerQueries bool
+
+	// Server-to-host latency (the second latency segment). Terminals that
+	// can measure it implement HostLatencyReporter; the local server does
+	// not, so it never emits a SetHostLatency frame.
+	supportsHostLatency bool
+	// hostLatencyMu guards hostLatency and serializes cache updates with
+	// SetHostLatency writes: a fresh attach must never replay a stale value
+	// after a newer live push.
+	hostLatencyMu sync.Mutex
+	hostLatency   terminal.HostLatency
 }
 
 // ScreenMirror renders the PTY output stream into a screen grid for the
@@ -188,6 +198,19 @@ type ScreenSnapshot struct {
 	// Raw is the implementation's render-ready snapshot, opaque to the
 	// session (api layer asserts it back to *capture.Snapshot).
 	Raw interface{}
+}
+
+// HostLatencyReporter is implemented by terminals that can measure their
+// own round-trip latency to the connected host (the second latency segment:
+// gossh server <-> host). Sessions cache the latest value and push it to
+// the attached client as SetHostLatency frames. Terminals without one (the
+// local server) have no second segment.
+type HostLatencyReporter interface {
+	// HostLatency returns the latest measured RTT. OK is false before the
+	// first successful probe and after a failed/timed-out probe.
+	HostLatency() terminal.HostLatency
+	// SetHostLatencyHandler registers the callback invoked after each probe.
+	SetHostLatencyHandler(fn func(terminal.HostLatency))
 }
 
 // SessionOption configures a Session at construction.
@@ -231,6 +254,13 @@ func New(id string, term Terminal, opts ...SessionOption) *Session {
 	}
 	for _, opt := range opts {
 		opt(s)
+	}
+	if reporter, ok := term.(HostLatencyReporter); ok {
+		s.supportsHostLatency = true
+		reporter.SetHostLatencyHandler(s.publishHostLatency)
+		s.hostLatencyMu.Lock()
+		s.hostLatency = reporter.HostLatency()
+		s.hostLatencyMu.Unlock()
 	}
 	// A single persistent reader owns the PTY for the whole session
 	// lifetime. If the pump lived inside Attach, a detached client would
@@ -529,6 +559,9 @@ func (s *Session) bridge(ctx context.Context, conn io.ReadWriter, opts AttachOpt
 	if err := s.sendInitializeMessage(conn, opts); err != nil {
 		return err
 	}
+	if err := s.sendHostLatency(conn); err != nil {
+		return err
+	}
 	if err := s.replayOutput(conn, snapshot); err != nil {
 		return err
 	}
@@ -581,6 +614,49 @@ func (s *Session) sendInitializeMessage(conn io.ReadWriter, opts AttachOptions) 
 		}
 	}
 	return nil
+}
+
+// sendHostLatency replays the latest server-to-host RTT to a fresh attach so
+// the browser sees a value immediately instead of waiting for the next
+// probe. Only measured RTTs are replayed; an unknown value is already the
+// client's initial state. hostLatencyMu is held across the write so a live
+// update cannot be overwritten by an older replayed value.
+func (s *Session) sendHostLatency(conn io.ReadWriter) error {
+	if !s.supportsHostLatency {
+		return nil
+	}
+	s.hostLatencyMu.Lock()
+	defer s.hostLatencyMu.Unlock()
+	if !s.hostLatency.OK {
+		return nil
+	}
+	if _, err := conn.Write(terminal.EncodeHostLatency(s.hostLatency.MS)); err != nil {
+		return fmt.Errorf("failed to send host latency: %w", err)
+	}
+	return nil
+}
+
+// publishHostLatency updates the cached server-to-host RTT and forwards it
+// to the currently attached client, if any.
+func (s *Session) publishHostLatency(lat terminal.HostLatency) {
+	s.hostLatencyMu.Lock()
+	defer s.hostLatencyMu.Unlock()
+	s.hostLatency = lat
+	s.mu.Lock()
+	conn := s.conn
+	destroyed := s.state == StateDestroyed
+	s.mu.Unlock()
+	if destroyed || conn == nil {
+		return
+	}
+	frame := terminal.EncodeHostLatency(lat.MS)
+	if !lat.OK {
+		frame = terminal.EncodeHostLatencyUnknown()
+	}
+	if _, err := conn.Write(frame); err != nil {
+		// The attach is going away; the next attach replays the cached value.
+		return
+	}
 }
 
 // replayOutput sends the tail of a pre-captured output snapshot (from

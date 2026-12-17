@@ -96,7 +96,7 @@ export interface AppTab {
     // 存活状态(status 轮询)与 WS 附着状态
     alive?: boolean
     connected?: boolean
-    latency?: number // 最近一次 ping 往返(ms)
+    hostLatency?: number // 第二段延时:服务端 ↔ 主机 RTT(ms)
     command?: string
     createdAt: number
 }

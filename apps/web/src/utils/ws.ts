@@ -1,6 +1,7 @@
 import { logger } from './logger'
 import { getMultiplexer } from './multiplexer'
 import { EVENT_PREEMPTED, EVENT_DESTROYED, type SessionResolution } from './session-channel'
+import { decodeLatencyPayload } from './latency'
 
 // 终端收发层:一个会话一条逻辑通道,通道跑在全局共享的那条 WebSocket 上
 // (多路复用,见 utils/multiplexer.ts 与 docs/design/ws-multiplex.md)。
@@ -19,6 +20,9 @@ const MSG_WINDOW_TITLE = 0x33
 const MSG_PREFERENCES = 0x34
 const MSG_RECONNECT = 0x35
 const MSG_REPLAY_DONE = 0x36 // 历史重放已移除;该帧仍是"输入可上行"握手标记
+// 服务端→客户端:gossh 服务端 ↔ 主机的 SSH 往返延时(第二段),payload 是
+// JSON 数字毫秒;空 payload 表示未知(未测得/探测超时)。
+const MSG_HOST_LATENCY = 0x37 // '7' SetHostLatency
 
 const decoder = new TextDecoder()
 
@@ -44,9 +48,9 @@ export interface WSHooks {
     onConnect?: () => void
     onDisconnect?: (message: string) => void
     onGone?: () => void
-    // 实测 RTT(毫秒),由上层展示在会话工具栏;null 表示当前测不到
-    // (连接已断或会话已结束),上层据此清掉显示。
-    onLatency?: (ms: number | null) => void
+    // 第二段实测 RTT(毫秒):gossh 服务端 ↔ 该会话所连主机。由上层展示
+    // 在会话工具条;null 表示未知(未测得、探测超时或通道断开)。
+    onHostLatency?: (ms: number | null) => void
     // 渲染就绪:收到服务端握手标记(MSG_REPLAY_DONE)。CaptureView 据此
     // 置 window.__gottyCaptureReady,供无头浏览器(capture browser 引擎)
     // 轮询后截图。
@@ -112,8 +116,6 @@ export function openTerminalWS(term: TermHandle, sessionId: string, hooks: WSHoo
             hooks.onConnect?.()
         },
 
-        onLatency: (ms) => hooks.onLatency?.(ms),
-
         onFrame: (type, payload) => {
             logger.debug('ws', '<<< frame 0x%s len=%d (session=%s)', type.toString(16), payload.length, sessionId)
             switch (type) {
@@ -129,6 +131,10 @@ export function openTerminalWS(term: TermHandle, sessionId: string, hooks: WSHoo
                     reconnectSeconds = Number(decoder.decode(payload))
                     // 重连秒数是连接级属性:交给共享连接统一调度。
                     mux.setReconnectSeconds(reconnectSeconds)
+                    break
+                }
+                case MSG_HOST_LATENCY: {
+                    hooks.onHostLatency?.(decodeLatencyPayload(payload))
                     break
                 }
                 case MSG_REPLAY_DONE:
@@ -170,7 +176,7 @@ export function openTerminalWS(term: TermHandle, sessionId: string, hooks: WSHoo
                 inputEnabled = false
                 term.deactivate()
                 hooks.onGone?.()
-                hooks.onLatency?.(null)
+                hooks.onHostLatency?.(null)
                 return
             }
             if (status === EVENT_PREEMPTED) {
@@ -181,7 +187,7 @@ export function openTerminalWS(term: TermHandle, sessionId: string, hooks: WSHoo
                 inputEnabled = false
                 term.deactivate()
                 hooks.onDisconnect?.(PREEMPTED_MESSAGE)
-                hooks.onLatency?.(null)
+                hooks.onHostLatency?.(null)
             }
         },
 
@@ -191,7 +197,7 @@ export function openTerminalWS(term: TermHandle, sessionId: string, hooks: WSHoo
             term.deactivate()
             logger.info('ws', 'closed session=%s msg=%s', sessionId, message)
             hooks.onDisconnect?.(message)
-            hooks.onLatency?.(null)
+            hooks.onHostLatency?.(null)
         },
 
         onGone: () => {

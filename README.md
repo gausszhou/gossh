@@ -27,6 +27,11 @@ the process.
 - **Host inventory**: create/update/delete
 - **Multi-session tabs**: SSH sessions side by side; drag tabs to
   reorder, order persisted per device in localStorage (`gossh.tabOrder`)
+- **Two latency segments**: the browser ↔ gossh server RTT (shared
+  WebSocket) appears once next to the top-bar settings button; each SSH
+  session also shows its own gossh server ↔ host RTT in its toolbar. Both
+  are independent round-trip measurements refreshed every 5s (never summed)
+  and show `—` while unknown; the local server has no SSH segment
 - **Credentials**: private key paths, ssh-agent, or passwords; passwords
   and key passphrases are stored encrypted in the system keyring
   (Linux Secret Service / macOS Keychain / Windows Credential Manager),
@@ -301,7 +306,7 @@ See `docs/adr/` (0001–0008), `CONTEXT.md` (domain glossary) and
 ```sh
 make install   # pnpm install
 make build     # frontend + static + ./build/gossh
-make test      # go vet + gofmt + go test (including core tests ported from gotty)
+make test      # go vet + gofmt + go test + frontend latency unit test
 make release   # linux/amd64+arm64, darwin/amd64+arm64, windows/amd64
 scripts/build-local.ps1   # Windows: build + install to ~/.local/bin in one go
 scripts/build-local.sh    # same, in sh: Git Bash / Linux / macOS

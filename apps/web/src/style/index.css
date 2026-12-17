@@ -255,6 +255,34 @@ select:focus {
     border-color: var(--focus-border);
 }
 
+/* ── 两段延时徽标(顶部 WS 徽标与会话工具条 SSH 徽标共用) ──
+   颜色分级:绿(<30ms) / 黄(30~100ms) / 红(≥100ms),未知用中性灰。 */
+.net-status {
+    flex: 0 0 auto;
+    font-family: 'SF Mono', Consolas, 'DejaVu Sans Mono', monospace;
+    font-size: 11px;
+    padding: 1px 6px;
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, currentColor 12%, transparent);
+    white-space: nowrap;
+}
+
+.net-good {
+    color: var(--net-good);
+}
+
+.net-fair {
+    color: var(--net-fair);
+}
+
+.net-bad {
+    color: var(--net-bad);
+}
+
+.net-unknown {
+    color: var(--fg-dim);
+}
+
 /* ── 终端滚动条:xterm 视口沿用同一套颜色 ──
    选择器必须写成 `.xterm .xterm-viewport`(0,2,0):xterm 6 起自带一条同样
    选择器的 `background-color:#000`,只写 `.xterm-viewport` 会被它压过,

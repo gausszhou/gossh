@@ -65,6 +65,7 @@
 | 会话级 | `'4'` (0x34) | S→C | JSON | SetPreferences |
 | 会话级 | `'5'` (0x35) | S→C | JSON | SetReconnect |
 | 会话级 | `'6'` (0x36) | S→C | — | SetReplayDone（附着时输出尾部重放结束的握手标记，客户端据此开启输入上行） |
+| 会话级 | `'7'` (0x37) | S→C | JSON 数字(ms) / 空 | SetHostLatency：gossh 服务端 ↔ 主机 RTT；空 payload = 未知（见 §2.4） |
 
 > 旧单会话协议中"会话由 URL `?session_id=` 指定"的语义取消，改为
 > Attach 帧显式声明。其余消息类型字节与旧协议完全一致，会话层编解码
@@ -90,12 +91,30 @@
 > `mux.Handle("GET /ws", ...)`),复用了单会话协议时的同一道门;协议层
 > 因此不需要再携带任何凭据。
 
-### 2.4 延迟测量
+### 2.4 两段延时测量
 
-Ping 仍为**连接级**消息（前端现为 5 秒周期，见
-`apps/web/src/utils/multiplexer.ts`），RTT 由浏览器
-`performance.now()` 差值实测，展示在激活页签标题左侧（既有功能，
-不受多路复用影响）。
+工具条展示两段独立的往返延时（RTT，不求和）：
+
+**第一段：浏览器 ↔ gossh 服务端。** 共享 WS 的连接级 `'2'` Ping/Pong
+（5 秒周期，建连后立即测一次），RTT 由浏览器 `performance.now()` 测量。
+它是整条共享连接的属性，全页只有一个值，显示在顶部页签栏右侧（设置
+按钮旁边）的 `WS` 徽标；无连接或未知时显示 `—`。`Multiplexer.onWsLatency`
+供页面订阅全局值，不再按会话广播、也不再显示在单个页签里。
+
+**第二段：gossh 服务端 ↔ 主机。** 每个会话在自己的 SSH 连接上测量：
+连接建立后立即发一次连接级 global request `keepalive@openssh.com`
+（`wantReply=true`），之后每 5 秒一次；串行且至多一个在途，单次超时
+5 秒。`SendRequest` 返回 `err == nil` 即算有效往返（即使 `ok=false`：
+对端不支持该扩展但回了 failure）；`err != nil` 或超时报告未知。失败
+不关闭 SSH 连接、不销毁会话。该探测同时承担保活，替代旧的 30 秒
+session 级 keepalive；无客户端附着时继续探测只缓存。结果经会话级帧
+`'7'`（SetHostLatency，payload 为 JSON 数字毫秒；空 payload 表示未知）推给
+当前附着者；`Session` 缓存最近值，新附着在 `SetReplayDone` 之前补发，
+页面刷新无需等下一个周期。每个会话显示在自己的 `ssh-toolbar` 主机名
+右侧的 `SSH` 徽标；本地服务器没有 SSH 连接，不显示该徽标。
+
+两段使用同一套颜色分级（`<30ms` 绿、`<100ms` 黄、`≥100ms` 红），未知
+为中性灰。
 
 > 连接级 `'2'` 两个方向共用同一字节（C→S Ping / S→C Pong），因此客户端
 > **收到连接级 `'2'` 只能按 Pong 处理、绝不回包**：服务端把任何连接级
@@ -128,6 +147,12 @@ Pong，客户端收到必须按 Pong 处理、不回包）。
 销毁"；探测本身失败（断网、服务重启中、5xx）是 `unreachable`——会话状态
 未知，按 1s 起、上限 30s 退避重试，不能把一次服务重启变成不可恢复的
 终态。首次附着同理（`TerminalPane` 的附着期退避重试）。
+
+**共享 WS 保活**：页面取得令牌并确认可访问服务端后调用
+`Multiplexer.keepAlive()`，即使没有任何会话附着也让这条唯一 WS 保持
+在线（顶部 `WS` 徽标持续有值）。无会话附着时断线按 1s 起、×2、30s
+封顶退避自动重连；有会话时仍按服务端 `SetReconnect` 下发的重连秒数与
+同一退避策略重连。
 
 ## 3. 会话附着与抢占
 
@@ -185,17 +210,22 @@ internal/api/ws_handler.go
 
 ```
 utils/multiplexer.ts          单 WS 连接:令牌/帧编解码/Ping/按 sid 分发
-                                 attach(sid)→SessionChannel;'E'/'b' 回调
+                                 attach(sid)→SessionChannel;'E'/'b' 回调;
+                                 keepAlive() 保活;全局 RTT 订阅 onWsLatency
 utils/session-channel.ts      路由帧编解码 + 每个 attach 一条逻辑通道
                                  (SessionChannel:按 sid 编码写、事件回调)
 utils/ws.ts                   在会话通道上收发:输入/输出/重连/上行输入
-                                 门控/延迟展示(延迟改由共享连接统一测量)
+                                 门控;解析会话级 '7' SetHostLatency(第二段)
+utils/latency.ts              两段延时的共用阈值/文案/SetHostLatency payload 解码
 components/TerminalPane.vue   改用全局 Multiplexer.attach(sid) 建立通道,
                                  断开/抢占/销毁事件 → 既有弹窗状态机
+components/SshView.vue        会话 ssh-toolbar:主机名 + SSH 徽标(第二段)
+components/TabBar.vue         顶部右侧:WS 徽标(第一段) + 设置按钮
 ```
 
 - 全局唯一 `Multiplexer`（每页一条 WS），多个常驻 `TerminalPane`
-  共享；没有会话占用时连接会被收掉，下一个 attach 再开一条；
+  共享；页面取得令牌后 `keepAlive()` 使连接在所有页签关闭后仍保留
+  （§2.5），WS 断线时所有通道 `onClose`；
 - 连接级断线 → 所有通道 `onClose` → 各视图弹"连接已断开"；
 - 被抢占 → `'E' 0x01` → "会话已被其他客户端接管"弹窗，且**不自动重连**
   （否则两个客户端互相踢）；
@@ -203,8 +233,8 @@ components/TerminalPane.vue   改用全局 Multiplexer.attach(sid) 建立通道,
 
 > 初稿写的"被抢占 → `onClose(4000)`"没有落地：多路复用下不能靠关闭码
 > 表达单个会话的命运（一条连接上还有别的会话），改用了 `'E'` 事件帧。
-> 延迟也从"每会话一个 Ping"改成由共享连接统一测量后广播给所有通道——
-> RTT 本来就是这条连接的属性。
+> 延时展示也不按通道广播：第一段提升为页面级全局值（顶部 `WS` 徽标），
+> 第二段是会话级 `'7'` 帧（会话 `ssh-toolbar` 的 `SSH` 徽标）。
 
 ## 6. 边界与异常
 
@@ -218,6 +248,9 @@ components/TerminalPane.vue   改用全局 Multiplexer.attach(sid) 建立通道,
 | 视图关闭（✕/弹窗关闭） | 发送 `'D'`，服务端释放通道；会话保留在服务端 |
 | 页签销毁 | REST DELETE（既有），服务端向当前通道发 `'E' 0x02`，视图移除 |
 | payload > 65535 | 帧编码层拒绝（输入/输出按 32KB 分块，不会触发） |
+| 第二段 SSH 探测超时/失败 | 该段显示 `—`（中性灰）；不关闭 SSH 连接、不销毁会话；串行等待在途请求返回后再发下一发 |
+| 本地服务器会话 | 没有第二段：只显示顶部 `WS` 徽标，`ssh-toolbar` 不显示 `SSH` 徽标 |
+| 没有打开任何页签 | 共享 WS 由 `keepAlive()` 保持在线，`WS` 徽标持续刷新；断线按退避自动重连 |
 
 ## 7. 测试计划
 
@@ -225,7 +258,10 @@ components/TerminalPane.vue   改用全局 Multiplexer.attach(sid) 建立通道,
 
 - **单元**：帧编解码（路由头 round-trip、连接级/会话级、长度越界、
   sid 长度、空会话帧）；
-  `Session.Attach` 抢占（旧通道被关、owner 校验、状态不串）。
+  `Session.Attach` 抢占（旧通道被关、owner 校验、状态不串）；
+  `sshtty` 探测循环（成功 RTT、`ok=false` 仍算 RTT、错误/超时报告未知、
+  超时后不叠加在途请求、停止/退出）；`Session` 缓存宿主延时、附着补发
+  与实时推送。
 - **集成（httptest + coder/websocket）**：
   - 单 WS 连接并发附着 2~3 个会话，输入输出独立回显、互不串台；
   - 第二个 WS 连接 Attach 同一会话 → 第一个连接收到 `'E' preempted`
@@ -235,16 +271,21 @@ components/TerminalPane.vue   改用全局 Multiplexer.attach(sid) 建立通道,
   - 同一连接重复 Attach 同一 sid → 幂等，仍在用的桥接不受影响；
   - Detach → 该会话回 IDLE，同连接上的其他会话不受影响；
   - 连接级 Ping → Pong（会话级 Ping 也仍然可用）；
+  - 宿主延时：附着补发缓存的 `'7'` 帧、实时推送更新、超时发送空
+    payload 清空显示；
   - 半开客户端（停止读、不再应答控制帧 ping）→ 看门狗关闭连接、会话回
     IDLE；持续读取的客户端跨多个 ping 周期保持 `RUNNING`
     （`keepalive_test.go`）。
 - **跨语言契约**：`TestGoDecodesWhatTheBrowserEncodes` 用 TypeScript
   编码器（`session-channel.ts` 经 tsc 编译后）实际产出的字节作为十六进制
   夹具，由 Go 解码器验证——防止两端悄悄漂移。
-- **前端**：`vue-tsc --noEmit` + `vite build`；另外用编译出的前端编解码器
-  在 Node 里驱动一条真实连接跑通「附着 → ping → 双向输入输出 → detach →
-  抢占」全流程。人工验证项：页签切换（v-show 常驻）、延迟显示、
-  抢占/断线弹窗。
+- **第二段帧契约**：S→C 的 `'7'`（SetHostLatency）由 Go
+  `TestEncodeHostLatency` 验证编码、浏览器
+  `apps/web/test/latency.test.mjs` 验证 `decodeLatencyPayload`（数值、空
+  payload、非法值）与两段共用的阈值/文案；不把 S→C 帧混进浏览器编码夹具。
+- **前端**：`vue-tsc --noEmit` + `vite build`；`make test` 运行上述 Node
+  单测。人工验证项：页签切换（v-show 常驻）、两段延时显示（顶部 `WS`
+  徽标、会话 `SSH` 徽标、本地服务器无第二段、未知 `—`）、抢占/断线弹窗。
 
 ## 8. 分步实施
 

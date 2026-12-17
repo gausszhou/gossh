@@ -51,6 +51,7 @@
         :tabs="tabs"
         :active-id="activeTabId"
         :collapsed="sidebarCollapsed"
+        :ws-latency="wsLatency"
         @open="(id) => (activeTabId = id)"
         @close="closeTab"
         @reorder="onReorder"
@@ -68,9 +69,9 @@
             :host-id="tab.hostId!"
             :host-label="tab.hostLabel || tab.title"
             :active="tab.id === activeTabId"
-            :latency="tab.latency ?? null"
+            :host-latency="tab.hostLatency ?? null"
             @close="closeTab(tab)"
-            @latency="onLatency(tab, $event)"
+            @host-latency="onHostLatency(tab, $event)"
             @conn="onConn(tab, $event)"
             @tab-title="(ti) => onTabTitle(tab, ti)"
             @credential-required="(msg) => onPaneCredentialRequired(tab, msg)"
@@ -162,6 +163,7 @@ import {
 } from './utils/manifest'
 import { logger } from './utils/logger'
 import { loadTabOrder, saveTabOrder } from './utils/tabOrder'
+import { getMultiplexer } from './utils/multiplexer'
 import type { AppTab, CredentialPayload, Host, StateDescription } from './utils/types'
 
 // ── 主题 / 设置 ──
@@ -540,8 +542,8 @@ function startPolling() {
 }
 
 // ── 页签事件(SSH 视图上报) ──
-function onLatency(tab: AppTab, ms: number | null) {
-    tab.latency = ms ?? undefined
+function onHostLatency(tab: AppTab, ms: number | null) {
+    tab.hostLatency = ms ?? undefined
 }
 
 function onConn(tab: AppTab, connected: boolean) {
@@ -626,12 +628,21 @@ function submitToken() {
     location.reload()
 }
 
+// ── 第一段延时:共享 WS 的连接级 RTT(全局唯一,顶部 WS 徽标展示) ──
+const wsLatency = ref<number | null>(null)
+let latencyUnsub: (() => void) | null = null
+
 // ── 启动 ──
 const booting = ref(true)
 const bootError = ref('')
 
 onMounted(async () => {
     document.title = 'GoSSH'
+
+    // 先订阅共享 WS 的全局延时;连接在认证成功后再保活建立。
+    latencyUnsub = getMultiplexer().onWsLatency((ms) => {
+        wsLatency.value = ms
+    })
 
     // 跟随系统:仅当用户选择为 system 时,系统配色变化才实时生效
     // (选了亮/暗即视为固定,用户的手动选择优先于系统)。这里只更新
@@ -655,6 +666,9 @@ onMounted(async () => {
         booting.value = false
         return
     }
+
+    // 令牌已确认:保持唯一的共享 WS 在线(没有页签时也测第一段延时)。
+    getMultiplexer().keepAlive()
 
     // 部署级页面标题(浏览器标签页)
     try {
@@ -705,6 +719,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
     if (pollTimer) clearInterval(pollTimer)
     unsubscribeSystemTheme?.()
+    latencyUnsub?.()
 })
 </script>
 

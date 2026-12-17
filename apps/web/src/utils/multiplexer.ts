@@ -20,8 +20,8 @@ import {
 
 const WS_PROTOCOLS = ['webtty']
 
-// Ping 是连接级消息:一条 socket 一个心跳,测出的 RTT 广播给所有通道
-// (延迟本来就是这条连接的属性,与具体会话无关)。
+// Ping 是连接级消息:一条 socket 一个心跳,测出的 RTT 是整条共享连接的
+// 属性(浏览器 ↔ gossh 服务端,第一段延时),由顶部工具条全局展示。
 const MSG_PING = 0x32 // '2'
 const MSG_PONG = 0x32 // '2'
 
@@ -69,6 +69,13 @@ export class Multiplexer implements ChannelWire {
     private pingsSincePong = 0
     // 连续"探测不到服务端"的次数,用于重连退避;连接成功建立后清零。
     private reconnectAttempt = 0
+    // 共享 WS 的连接级 RTT(第一段延时)。所有会话共用同一个值,null 表示
+    // 当前没有连接或尚未测得。
+    private wsLatency: number | null = null
+    private wsLatencyListeners = new Set<(ms: number | null) => void>()
+    // keepAliveEnabled:页面取得令牌后调用 keepAlive(),使这条唯一的共享
+    // WS 在没有会话附着时也保持在线(顶部 WS 徽标持续有值)。
+    private keepAliveEnabled = false
 
     // ---- 对外 API ----
 
@@ -108,7 +115,6 @@ export class Multiplexer implements ChannelWire {
             this.ws.send(encodeRouted(sid, MSG_DETACH, EMPTY))
         }
         logger.info('mux', 'detach session=%s (%d left)', sid, this.attachments.size)
-        this.disposeIfIdle()
     }
 
     /** 服务端下发的重连秒数(SetReconnect 帧),连接级共享。 */
@@ -129,6 +135,27 @@ export class Multiplexer implements ChannelWire {
         this.open()
     }
 
+    /**
+     * 订阅共享 WS 的连接级 RTT(第一段延时)。回调会立刻收到当前值,
+     * 断开/未知时为 null。返回取消订阅函数。
+     */
+    onWsLatency(cb: (ms: number | null) => void): () => void {
+        this.wsLatencyListeners.add(cb)
+        cb(this.wsLatency)
+        return () => {
+            this.wsLatencyListeners.delete(cb)
+        }
+    }
+
+    /**
+     * 保持这条共享 WS 在线(页面取得令牌后调用):没有会话附着也不收掉
+     * 连接,断线按退避自动重连,直到页面关闭。
+     */
+    keepAlive(): void {
+        this.keepAliveEnabled = true
+        this.open()
+    }
+
     /** 当前是否连着(供 UI 判断)。 */
     get connected(): boolean {
         return this.ws !== null && this.ws.readyState === WebSocket.OPEN
@@ -137,6 +164,9 @@ export class Multiplexer implements ChannelWire {
     // ---- 连接管理 ----
 
     private open(): void {
+        // 新开会话/显式建连时取消仍在排队的重连定时器,避免它到期后
+        // 关闭这条刚建立的健康连接。
+        this.clearReconnectTimer()
         if (this.ws) return
         const scheme = window.location.protocol === 'https:' ? 'wss://' : 'ws://'
         const token = getToken()
@@ -184,11 +214,14 @@ export class Multiplexer implements ChannelWire {
     private teardown(message: string, code: number): void {
         this.stopPing()
         this.ws = null
+        this.setWsLatency(null)
         logger.info('mux', 'connection down code=%d msg=%s', code, message)
         // 连接整体断开:所有通道收 onDisconnect(各自按 reconnectSeconds 重连)。
         // 通道保持注册,以便重连后 onopen 重新附着它们。
         for (const [, att] of this.attachments) att.channel._deliverClose(message)
-        if (this.reconnectSeconds > 0 && this.attachments.size > 0) {
+        if (this.attachments.size > 0) {
+            if (this.reconnectSeconds > 0) this.scheduleReconnect()
+        } else if (this.keepAliveEnabled) {
             this.scheduleReconnect()
         }
     }
@@ -296,7 +329,12 @@ export class Multiplexer implements ChannelWire {
         if (this.pendingPingAt === null) return
         const rtt = Math.round(performance.now() - this.pendingPingAt)
         this.pendingPingAt = null
-        for (const [, att] of this.attachments) att.channel._deliverLatency(rtt)
+        this.setWsLatency(rtt)
+    }
+
+    private setWsLatency(ms: number | null): void {
+        this.wsLatency = ms
+        for (const cb of this.wsLatencyListeners) cb(ms)
     }
 
     // ---- 重连 ----
@@ -305,7 +343,8 @@ export class Multiplexer implements ChannelWire {
         if (this.reconnectTimer) return
         // 退避:1s 起、翻倍、上限 RETRY_MAX_MS。探测不到服务端时不判死,
         // 按这个节奏继续试;成功建连后 reconnectAttempt 在 onopen 清零。
-        const base = Math.max(1, this.reconnectSeconds) * 1000
+        // 无会话附着时按 1s 起步;有会话时沿用服务端下发的重连秒数。
+        const base = Math.max(1, this.attachments.size > 0 ? this.reconnectSeconds : 1) * 1000
         const exp = Math.min(this.reconnectAttempt, 5)
         const delay = Math.min(base * 2 ** exp, RETRY_MAX_MS)
         this.reconnectAttempt++
@@ -335,6 +374,12 @@ export class Multiplexer implements ChannelWire {
             }
         }
         if (this.attachments.size === 0) {
+            if (this.keepAliveEnabled) {
+                logger.info('mux', 'reconnecting keep-alive connection (no sessions attached)')
+                this.dropSocket()
+                this.open()
+                return
+            }
             logger.warn('mux', 'no live sessions left, stop reconnecting')
             return
         }
@@ -348,6 +393,7 @@ export class Multiplexer implements ChannelWire {
         const ws = this.ws
         if (!ws) return
         this.ws = null
+        this.setWsLatency(null)
         ws.onopen = null
         ws.onmessage = null
         ws.onclose = null
@@ -358,18 +404,12 @@ export class Multiplexer implements ChannelWire {
         }
     }
 
-    /** 没有会话再占用这条连接时收掉它,避免留一条空转的 WS。 */
-    private disposeIfIdle(): void {
-        if (this.attachments.size > 0) return
-        this.stopPing()
-        if (this.reconnectTimer) {
-            clearTimeout(this.reconnectTimer)
-            this.reconnectTimer = null
-        }
-        this.reconnectSeconds = 0
-        this.reconnectAttempt = 0
-        this.dropSocket()
+    private clearReconnectTimer(): void {
+        if (!this.reconnectTimer) return
+        clearTimeout(this.reconnectTimer)
+        this.reconnectTimer = null
     }
+
 }
 
 let global: Multiplexer | null = null

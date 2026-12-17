@@ -21,7 +21,14 @@ const messages: Record<Lang, Record<string, string>> = {
         // ── 页签栏 ──
         'tab.close': '关闭页签',
         'tab.settings': '打开设置',
-        'tab.latency': '往返延迟(RTT),每 5 秒刷新',
+        'tab.wsLatency': '浏览器 ↔ gossh 服务端往返延时(RTT),每 5 秒刷新',
+        'tab.wsLatencyUnknown': '浏览器 ↔ gossh 服务端往返延时(RTT) — 尚未测得或探测超时(每 5 秒重试)',
+        'tab.hostLatency': 'gossh 服务端 ↔ 主机往返延时(RTT),每 5 秒刷新',
+        'tab.hostLatencyUnknown': 'gossh 服务端 ↔ 主机往返延时(RTT) — 尚未测得或探测超时(每 5 秒重试)',
+        'tab.wsBadge': 'WS %dms',
+        'tab.wsBadgeUnknown': 'WS —',
+        'tab.hostBadge': 'SSH %dms',
+        'tab.hostBadgeUnknown': 'SSH —',
         'tab.newHost': '新建主机',
         'tab.dragHint': '按住拖拽调整页签顺序',
         // ── 访问令牌门禁 ──
@@ -154,7 +161,14 @@ const messages: Record<Lang, Record<string, string>> = {
         // ── Tab bar ──
         'tab.close': 'Close tab',
         'tab.settings': 'Open settings',
-        'tab.latency': 'Round-trip latency (RTT), refreshed every 5s',
+        'tab.wsLatency': 'Browser ↔ gossh server round-trip latency (RTT), refreshed every 5s',
+        'tab.wsLatencyUnknown': 'Browser ↔ gossh server round-trip latency (RTT) — not measured yet or probe timed out (retrying every 5s)',
+        'tab.hostLatency': 'gossh server ↔ host round-trip latency (RTT), refreshed every 5s',
+        'tab.hostLatencyUnknown': 'gossh server ↔ host round-trip latency (RTT) — not measured yet or probe timed out (retrying every 5s)',
+        'tab.wsBadge': 'WS %dms',
+        'tab.wsBadgeUnknown': 'WS —',
+        'tab.hostBadge': 'SSH %dms',
+        'tab.hostBadgeUnknown': 'SSH —',
         'tab.newHost': 'New host',
         'tab.dragHint': 'Drag to reorder tabs',
         // ── Access token gate ──

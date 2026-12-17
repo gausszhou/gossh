@@ -124,8 +124,6 @@ export interface ChannelHandlers {
     resolve?: () => Promise<SessionResolution>
     /** 重连前发现会话已不存在(被销毁/淘汰)。 */
     onGone?: () => void
-    /** 连接级 RTT(毫秒):延迟是这条共享连接的属性,所有通道同一个值。 */
-    onLatency?: (ms: number) => void
 }
 
 /**
@@ -209,11 +207,6 @@ export class SessionChannel {
         if (this.closed) return
         this.closed = true
         this.handlers.onGone?.()
-    }
-
-    _deliverLatency(ms: number): void {
-        if (this.closed) return
-        this.handlers.onLatency?.(ms)
     }
 
     /** Multiplexer 在连接断开或自己移除通道时调用;reason 供上层弹窗用。 */

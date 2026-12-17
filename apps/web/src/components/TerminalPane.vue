@@ -50,8 +50,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
     (e: 'close'): void
-    // 实测 RTT(毫秒),由上层展示在会话工具栏
-    (e: 'latency', ms: number | null): void
+    // 第二段实测 RTT(毫秒):服务端 ↔ 主机,由上层展示在会话工具条
+    (e: 'host-latency', ms: number | null): void
     // WS 连接状态(connected = 本设备已成功附着)
     (e: 'conn', connected: boolean): void
     // 程序设置的终端标题(OSC 0/2),由上层更新页签标题
@@ -179,7 +179,7 @@ function attach(silent = false) {
             logger.warn('attach', 'server unreachable (session=%s)', props.sessionId)
             connState.value = 'disconnected'
             overlayMessage.value = t('dialog.unreachable')
-            emit('latency', null)
+            emit('host-latency', null)
             scheduleAttachRetry()
             return
         }
@@ -187,7 +187,7 @@ function attach(silent = false) {
             logger.warn('attach', 'session gone (session=%s)', props.sessionId)
             connState.value = 'gone'
             overlayMessage.value = t('dialog.goneMsg')
-            emit('latency', null)
+            emit('host-latency', null)
             return
         }
         logger.info('attach', 'session resolved ok (session=%s)', res.id)
@@ -203,15 +203,15 @@ function attach(silent = false) {
                 logger.warn('attach', 'disconnected (session=%s): %s', props.sessionId, message)
                 connState.value = 'disconnected'
                 overlayMessage.value = message
-                emit('latency', null)
+                emit('host-latency', null)
             },
             onGone: () => {
                 logger.warn('attach', 'gone (session=%s)', props.sessionId)
                 connState.value = 'gone'
                 overlayMessage.value = t('dialog.goneMsg')
-                emit('latency', null)
+                emit('host-latency', null)
             },
-            onLatency: (ms) => emit('latency', ms),
+            onHostLatency: (ms) => emit('host-latency', ms),
             resolveSession,
         })
     })()
@@ -269,7 +269,7 @@ onBeforeUnmount(() => {
     logger.info('attach', 'detach/unmount (session=%s)', props.sessionId)
     clearRetryTimer()
     wsWrapper?.close()
-    emit('latency', null)
+    emit('host-latency', null)
 })
 
 // reattach:凭据弹窗确认并重建会话成功后,由上层调用重新附着

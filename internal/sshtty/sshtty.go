@@ -49,7 +49,13 @@ type Tty struct {
 	closeOnce sync.Once
 	closeErr  error
 
-	stopKA chan struct{}
+	stopProbes chan struct{}
+
+	// latencyMu guards the latest server-to-host RTT (second latency
+	// segment) measured by probeLatency and the session-layer callback.
+	latencyMu      sync.Mutex
+	latency        terminal.HostLatency
+	latencyHandler func(terminal.HostLatency)
 }
 
 var (
@@ -113,11 +119,11 @@ func New(conn *sshx.DialResult, h *host.Host, opts ...terminal.Option) (*Tty, er
 		cols:         cols,
 		rows:         rows,
 		exited:       make(chan struct{}),
-		stopKA:       make(chan struct{}),
+		stopProbes:   make(chan struct{}),
 	}
 
 	go t.waitLoop()
-	go t.keepalive()
+	go t.probeLatency()
 
 	return t, nil
 }
@@ -126,24 +132,6 @@ func New(conn *sshx.DialResult, h *host.Host, opts ...terminal.Option) (*Tty, er
 func (t *Tty) waitLoop() {
 	t.waitErr = t.sess.Wait()
 	close(t.exited)
-}
-
-// keepalive keeps otherwise-idle connections from
-// being dropped by NATs and servers. Best-effort: failures surface on
-// the session channel itself, where the output pump reports them.
-func (t *Tty) keepalive() {
-	ticker := time.NewTicker(30 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-t.stopKA:
-			return
-		case <-t.exited:
-			return
-		case <-ticker.C:
-			_, _ = t.sess.SendRequest("keepalive@openssh.com", true, nil)
-		}
-	}
 }
 
 // Read implements io.Reader (remote terminal output).
@@ -185,7 +173,7 @@ func (t *Tty) Signal(sig syscall.Signal) error {
 // SIGKILL, then all chain connections.
 func (t *Tty) Close() error {
 	t.closeOnce.Do(func() {
-		close(t.stopKA)
+		close(t.stopProbes)
 
 		// 1. polite close signal (default SIGHUP)
 		_ = t.sess.Signal(signalToSSH(t.closeSignal))
