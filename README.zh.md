@@ -25,7 +25,8 @@ gossh serve
 - **两段延时**:顶部设置按钮旁显示浏览器 ↔ gossh 服务端(共享 WebSocket)的
   往返延时;每个 SSH 会话工具条另显示 gossh 服务端 ↔ 主机的往返延时。两段
   均为独立测量、每 5 秒刷新、不求和,未知时显示 `—`;本地服务器没有 SSH
-  第二段
+  第二段。点击 `WS` 徽标可查看网络详情:延迟、抖动、上下行速度与流量
+  (仅应用层字节)
 - **凭据**:私钥文件路径引用、ssh-agent、密码;密码与密钥口令经系统 keyring
   (Linux Secret Service / macOS Keychain / Windows Credential Manager)加密保存,
   无 keyring 守护进程时自动回退为内存保存

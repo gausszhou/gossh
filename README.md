@@ -31,7 +31,9 @@ the process.
   WebSocket) appears once next to the top-bar settings button; each SSH
   session also shows its own gossh server ↔ host RTT in its toolbar. Both
   are independent round-trip measurements refreshed every 5s (never summed)
-  and show `—` while unknown; the local server has no SSH segment
+  and show `—` while unknown; the local server has no SSH segment. Click
+  the `WS` badge for connection details: latency, jitter, upload/download
+  speed and traffic (application-layer bytes only)
 - **Credentials**: private key paths, ssh-agent, or passwords; passwords
   and key passphrases are stored encrypted in the system keyring
   (Linux Secret Service / macOS Keychain / Windows Credential Manager),

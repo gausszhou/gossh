@@ -37,13 +37,15 @@
 
     <!-- 右侧工具体栏:设置(新建主机已迁至左侧主机列表) -->
     <div class="tab-actions">
-      <span
+      <button
+        type="button"
         class="net-status ws-latency"
         :class="wsClass"
         :title="wsLatencyTitle"
+        @click="emit('network')"
       >
         {{ wsLatencyText }}
-      </span>
+      </button>
       <button class="icon-btn" :title="t('tab.settings')" @click="emit('settings')">
         <Settings :size="15" />
       </button>
@@ -73,6 +75,8 @@ const emit = defineEmits<{
     (e: 'close', tab: AppTab): void
     (e: 'reorder', from: number, to: number): void
     (e: 'settings'): void
+    // 点击顶部延迟徽标:打开网络信息弹窗(由 App 统一管理)
+    (e: 'network'): void
     (e: 'toggle-sidebar'): void
 }>()
 
@@ -331,6 +335,15 @@ onBeforeUnmount(() => {
 
 .ws-latency {
     margin-right: 4px;
+    display: inline-flex;
+    align-items: center;
+    border: none;
+    cursor: pointer;
+}
+
+.ws-latency:hover {
+    background: var(--bg-tab-hover);
+    color: var(--fg-bright);
 }
 
 /* 折叠态:展开入口固定在页签栏最左,滚动时保持可见 */

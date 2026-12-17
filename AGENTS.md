@@ -41,7 +41,7 @@ GoSSH 是一个本地运行的 Go 服务端 + 浏览器 UI 的 SSH 会话管理�
 make install    # pnpm install（workspace）
 make build      # 前端构建 → 拷贝到 internal/api/static → ./build/gossh
 make static     # 只重建前端并拷贝嵌入资源（不编译 Go）
-make test       # go vet + gofmt + go test + 前端延时解码/展示单测
+make test       # go vet + gofmt + go test + 前端 Node 单测
 make release    # 五平台二进制 + tar.gz + sha256sums.txt
 
 # 前端
@@ -59,7 +59,7 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o /dev/null .
 - `pnpm dev:web` 只起 Vite，没有 Go API/WS，不能替代 `make build`；完整前端验证 = 类型检查 + `make build`（或 `make static`）+ `make test`（含前端 Node 单测）。
 - 不要手改、不要提交构建产物（`apps/web/dist`、`internal/api/static`），一律重新生成。
 - 真实 SSH 端到端冒烟：`scripts/smoke.sh`（需要本机 sshd 在跑）。
-- `make test` 还运行前端轻量 Node 单测（`apps/web/test/latency.test.mjs`，用 workspace 的 `typescript` 转译纯 TS 辅助模块，无需浏览器）；其余前端行为靠 `vue-tsc --noEmit`、构建和必要的 `scripts/smoke.sh` 验证。
+- `make test` 还运行前端轻量 Node 单测（`apps/web/test/*.test.mjs`，用 workspace 的 `typescript` 转译纯 TS 辅助模块，无需浏览器）；其余前端行为靠 `vue-tsc --noEmit`、构建和必要的 `scripts/smoke.sh` 验证。
 
 ## 不可破坏的约束
 

@@ -13,6 +13,7 @@ import {
     MSG_ATTACH_FAIL,
     MSG_SESSION_EVENT,
 } from './session-channel'
+import { NetworkStats, type NetworkSnapshot } from './network'
 
 // 全局唯一的一条 WebSocket:所有会话的终端都跑在它上面,靠帧头的
 // session_id 路由。浏览器同域 ~6 条 WS 的上限因此不再限制能同时打开
@@ -76,6 +77,13 @@ export class Multiplexer implements ChannelWire {
     // keepAliveEnabled:页面取得令牌后调用 keepAlive(),使这条唯一的共享
     // WS 在没有会话附着时也保持在线(顶部 WS 徽标持续有值)。
     private keepAliveEnabled = false
+    // ── 网络信息统计(连接级,见 utils/network.ts)──────────────────────
+    // 字节数只累计应用层帧(路由头 + 载荷),不含 TCP/IP 头:这是能把
+    // "上下行流量"落在可解释口径上的最小成本做法,弹窗里也如实标注。
+    private stats = new NetworkStats()
+    // probeIntervalMs 是 RTT 采样周期:默认恒等于心跳周期,网络信息弹窗
+    // 打开时由 setProbeInterval(1000) 临时加快;关窗后恢复。
+    private probeIntervalMs = PING_INTERVAL_MS
 
     // ---- 对外 API ----
 
@@ -111,9 +119,7 @@ export class Multiplexer implements ChannelWire {
         const att = this.attachments.get(sid)
         if (!att) return
         this.attachments.delete(sid)
-        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-            this.ws.send(encodeRouted(sid, MSG_DETACH, EMPTY))
-        }
+        this.sendFrame(encodeRouted(sid, MSG_DETACH, EMPTY))
         logger.info('mux', 'detach session=%s (%d left)', sid, this.attachments.size)
     }
 
@@ -196,7 +202,9 @@ export class Multiplexer implements ChannelWire {
                 logger.warn('mux', 'skip non-binary message (%s)', typeof ev.data)
                 return
             }
-            this.dispatch(new Uint8Array(ev.data))
+            const data = new Uint8Array(ev.data)
+            this.stats.addBytesIn(data.byteLength)
+            this.dispatch(data)
         }
 
         ws.onclose = (ev) => {
@@ -213,6 +221,9 @@ export class Multiplexer implements ChannelWire {
     // open() 里的 `this.ws !== ws` 守卫丢弃。
     private teardown(message: string, code: number): void {
         this.stopPing()
+        // 旧连接的 RTT 采样不再代表"当前网络":清空,重连后重新积累。
+        // 累计字节数保留(页面级流量),断线重连不清零。
+        this.stats.clearRtt()
         this.ws = null
         this.setWsLatency(null)
         logger.info('mux', 'connection down code=%d msg=%s', code, message)
@@ -289,17 +300,41 @@ export class Multiplexer implements ChannelWire {
             logger.warn('mux', 'drop frame 0x%s for %s: socket not open', type.toString(16), sid)
             return
         }
-        ws.send(encodeRouted(sid, type, payload))
+        this.sendFrame(encodeRouted(sid, type, payload))
+    }
+
+    // sendFrame 是所有出站帧的唯一出口:累计应用层发送字节,并把发送
+    // 异常留在这一层,不让它冒泡进会话桥。
+    private sendFrame(frame: Uint8Array): boolean {
+        const ws = this.ws
+        if (!ws || ws.readyState !== WebSocket.OPEN) return false
+        try {
+            ws.send(frame)
+            this.stats.addBytesOut(frame.byteLength)
+            return true
+        } catch (err) {
+            logger.warn('mux', 'send failed: %s', err)
+            return false
+        }
     }
 
     // ---- 心跳与延迟 ----
 
     private startPing(): void {
         this.stopPing()
-        // 立即测一次延迟(不等首个周期),之后每 PING_INTERVAL_MS 心跳保活 + 刷新 RTT。
+        // 立即测一次延迟(不等首个周期),之后每 probeIntervalMs 心跳保活 + 刷新 RTT。
         this.pingsSincePong = 1
         this.pendingPingAt = performance.now()
-        this.ws?.send(encodeConnLevel(MSG_PING))
+        this.sendFrame(encodeConnLevel(MSG_PING))
+        this.startPingTimer()
+    }
+
+    // startPingTimer 只负责周期定时器:切换采样周期和首次建连共用。
+    private startPingTimer(): void {
+        if (this.pingTimer) {
+            clearInterval(this.pingTimer)
+            this.pingTimer = null
+        }
         this.pingTimer = setInterval(() => {
             // 存活判定放在发新包之前:连续没回应就直接断开,不再往黑洞里灌帧。
             if (this.pingsSincePong >= PONG_MISS_LIMIT) {
@@ -308,10 +343,8 @@ export class Multiplexer implements ChannelWire {
             }
             this.pingsSincePong++
             this.pendingPingAt = performance.now()
-            if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-                this.ws.send(encodeConnLevel(MSG_PING))
-            }
-        }, PING_INTERVAL_MS)
+            this.sendFrame(encodeConnLevel(MSG_PING))
+        }, this.probeIntervalMs)
     }
 
     private stopPing(): void {
@@ -329,12 +362,33 @@ export class Multiplexer implements ChannelWire {
         if (this.pendingPingAt === null) return
         const rtt = Math.round(performance.now() - this.pendingPingAt)
         this.pendingPingAt = null
+        this.stats.addRtt(rtt)
         this.setWsLatency(rtt)
     }
 
     private setWsLatency(ms: number | null): void {
         this.wsLatency = ms
         for (const cb of this.wsLatencyListeners) cb(ms)
+    }
+
+    // ── 网络信息(给网络信息弹窗)─────────────────────────────────────
+
+    // networkSnapshot 返回当前连接的网络统计快照。latency/jitter 只在
+    // 连接 OPEN 时给值:断开后展示"上次的延迟"会误导。
+    networkSnapshot(): NetworkSnapshot {
+        return this.stats.snapshot(this.connected)
+    }
+
+    // setProbeInterval 调整 RTT 采样周期(毫秒,null 恢复默认)。弹窗打开时
+    // 调到 1s 让抖动有足够样本;关闭时恢复 5s,不额外占用带宽。
+    setProbeInterval(ms: number | null): void {
+        const next = ms == null ? PING_INTERVAL_MS : ms
+        if (next === this.probeIntervalMs) return
+        this.probeIntervalMs = next
+        // 只重建周期定时器:保留在途 Ping 的 pendingPingAt 与未回应计数,
+        // 否则切换采样周期时会把旧 Pong 按新发送时刻算出一个偏小的 RTT,
+        // 并短暂放宽半开判定。
+        if (this.connected) this.startPingTimer()
     }
 
     // ---- 重连 ----
@@ -393,6 +447,7 @@ export class Multiplexer implements ChannelWire {
         const ws = this.ws
         if (!ws) return
         this.ws = null
+        this.stats.clearRtt()
         this.setWsLatency(null)
         ws.onopen = null
         ws.onmessage = null
