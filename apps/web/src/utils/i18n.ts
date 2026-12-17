@@ -1,4 +1,4 @@
-// 轻量国际化:跟随浏览器语言(zh/en),设置弹窗内可手动切换并持久化。
+// 轻量国际化:跟随浏览器语言(zh/en),设置抽屉内可手动切换并持久化。
 // 不引入 vue-i18n 依赖:一个 reactive lang ref + 字典即可满足界面文案。
 // 找不到翻译键时 t() 原样返回 key —— 界面文案因此始终可读。
 import { ref } from 'vue'
@@ -129,6 +129,7 @@ const messages: Record<Lang, Record<string, string>> = {
         'hostForwards.disable': '停用这条转发',
         // ── 设置 ──
         'settings.open': '打开设置',
+        'settings.close': '关闭',
         'settings.title': '设置',
         'settings.theme': '主题',
         'settings.system': '跟随系统',
@@ -144,8 +145,8 @@ const messages: Record<Lang, Record<string, string>> = {
         'settings.forgetFailed': '删除失败',
         'settings.pageTitle': '页面标题',
         'settings.pageTitlePlaceholder': '浏览器标签页标题,留空恢复默认',
-        'settings.save': '保存',
-        'settings.saved': '已保存',
+        'settings.confirm': '确定',
+        'settings.cancel': '取消',
         'settings.saveFailed': '保存失败',
     },
     en: {
@@ -270,6 +271,7 @@ const messages: Record<Lang, Record<string, string>> = {
         'hostForwards.disable': 'Disable this forward',
         // ── Settings ──
         'settings.open': 'Open settings',
+        'settings.close': 'Close',
         'settings.title': 'Settings',
         'settings.theme': 'Theme',
         'settings.system': 'System',
@@ -285,8 +287,8 @@ const messages: Record<Lang, Record<string, string>> = {
         'settings.forgetFailed': 'Failed to delete',
         'settings.pageTitle': 'Page title',
         'settings.pageTitlePlaceholder': 'Browser tab title; empty restores default',
-        'settings.save': 'Save',
-        'settings.saved': 'Saved',
+        'settings.confirm': 'OK',
+        'settings.cancel': 'Cancel',
         'settings.saveFailed': 'Failed to save',
     },
 }

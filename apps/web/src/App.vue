@@ -120,10 +120,13 @@
       @submit="onCredSubmit"
       @close="credOpen = false"
     />
-    <SettingsModal
-      :open="settingsOpen"
+    <!-- 设置抽屉(收纳访问令牌、已知主机密钥、主题、语言与页面标题)。
+         抽屉在挂载时拉取标题/已知主机,卸载时丢弃草稿,所以用 v-if 而不是传 open。 -->
+    <SettingsDrawer
+      v-if="settingsOpen"
       :theme="themePref"
       :resolved-theme="theme"
+      :system-theme="systemDark ? 'dark' : 'light'"
       @close="settingsOpen = false"
       @theme="onThemeSelect"
       @title-saved="onPageTitleSaved"
@@ -147,7 +150,7 @@ import HostList from './components/HostList.vue'
 import HostFormModal from './components/HostFormModal.vue'
 import CredentialsModal from './components/CredentialsModal.vue'
 import HostForwardsModal from './components/HostForwardsModal.vue'
-import SettingsModal from './components/SettingsModal.vue'
+import SettingsDrawer from './components/SettingsDrawer.vue'
 import SshView from './components/SshView.vue'
 import {
     listHosts, createSession, checkSessions, destroySession, updateSessionTitle,
@@ -169,7 +172,7 @@ import type { AppTab, CredentialPayload, Host, StateDescription } from './utils/
 // ── 主题 / 设置 ──
 // themePref 是用户选择(可能为 system);systemDark 是系统配色偏好的实时快照;
 // theme 是解析后实际生效的亮/暗外观,由前两者派生——这样系统偏好变化时,
-// 设置弹窗里的"当前生效"提示也会跟着变。
+// 设置抽屉里的"当前生效"提示也会跟着变。
 const themePref = ref<ThemePreference>(currentPreference())
 const systemDark = ref(systemDarkQueryMatches())
 const theme = computed<Theme>(() =>

@@ -36,6 +36,9 @@
     --focus-border: #0078d4;        /* focusBorder */
     --list-active: #04395e;         /* list.activeSelectionBackground 近色 */
     --overlay: rgba(0, 0, 0, 0.55);
+    /* 右侧抽屉的遮罩:比居中弹窗浅。抽屉的收益是"终端还看得见",
+       55% 黑会把它压成不可读的灰块;32% 仍能表达"背景不可交互"。 */
+    --overlay-side: rgba(0, 0, 0, 0.32);
     --shadow-dialog: 0 4px 16px rgba(0, 0, 0, 0.5);
     --shadow-widget: 0 2px 8px rgba(0, 0, 0, 0.36);
 
@@ -95,6 +98,7 @@
     --focus-border: #005fb8;
     --list-active: #e4e6f1;
     --overlay: rgba(0, 0, 0, 0.22);
+    --overlay-side: rgba(0, 0, 0, 0.16);
     --shadow-dialog: 0 4px 16px rgba(0, 0, 0, 0.18);
     --shadow-widget: 0 2px 8px rgba(0, 0, 0, 0.12);
 

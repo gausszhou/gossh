@@ -233,7 +233,7 @@ async function save() {
 .form-check input[type='checkbox'] {
     accent-color: var(--accent);
 }
-/* ── 弹窗布局(与设置弹窗同一视觉体系) ── */
+/* ── 弹窗布局(与设置抽屉内容同一视觉体系) ── */
 .modal-overlay {
     position: fixed;
     inset: 0;
