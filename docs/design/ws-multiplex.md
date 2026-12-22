@@ -59,7 +59,7 @@
 | 会话级 | `'D'` (0x44) | C→S | — | **Detach**：主动分离（关闭视图时发送） |
 | 会话级 | `'a'` (0x61) | S→C | — | Attach OK（此后开始推帧） |
 | 会话级 | `'b'` (0x62) | S→C | 原因短语 | Attach 失败（会话不存在/已销毁） |
-| 会话级 | `'E'` (0x45) | S→C | 1 字节 status | 会话事件：`0x01`=被抢占，`0x02`=已销毁 |
+| 会话级 | `'E'` (0x45) | S→C | 1 字节 status | 会话事件：`0x01`=被抢占，`0x02`=已销毁，`0x03`=进程自行退出 |
 | 会话级 | `'1'` (0x31) | C→S / S→C | 原始字节 | Input / Output |
 | 会话级 | `'3'` (0x33) | C→S / S→C | JSON / 字符串 | ResizeTerminal / SetWindowTitle |
 | 会话级 | `'4'` (0x34) | S→C | JSON | SetPreferences |
@@ -129,7 +129,7 @@ session 级 keepalive；无客户端附着时继续探测只缓存。结果经�
 **客户端半开检测**（`multiplexer.ts`）：每次心跳发 `'2'` 前先看
 `pingsSincePong`；连续 `PONG_MISS_LIMIT`（3）次发出但没收到 Pong 即判定
 连接已死（半开/黑洞路由），走与真实 close 相同的 teardown 路径：清心跳、
-摘掉 socket、通知所有通道断开、按 `--reconnect` 重连。用"未回应计数"而
+摘掉 socket、通知所有通道断开、按指数退避重连。用"未回应计数"而
 不是墙钟时间，避免后台标签页定时器被节流（合法行为）时误杀健康连接。
 
 **服务端半开检测**（`internal/api/keepalive.go`）：浏览器每 5s 的应用层
@@ -148,15 +148,37 @@ Pong，客户端收到必须按 Pong 处理、不回包）。
 **重连探测三态**（`api.ts` / `TerminalPane.vue` / `multiplexer.ts`）：
 重连前先探测会话，结果分 `alive` / `gone` / `unreachable`。只有服务端
 **明确**答复不存在（404，或 destroyed/exited）才判 `gone` 并弹"会话已
-销毁"；探测本身失败（断网、服务重启中、5xx）是 `unreachable`——会话状态
-未知，按 1s 起、上限 30s 退避重试，不能把一次服务重启变成不可恢复的
-终态。首次附着同理（`TerminalPane` 的附着期退避重试）。
+销毁"；探测本身失败（断网、服务重启中、5xx、请求超时）是 `unreachable`
+——会话状态未知，按 0.5s 起、翻倍、上限 30s（±20% 抖动）退避重试，不能
+把一次服务重启变成不可恢复的终态。首次附着同理（`TerminalPane` 的附着期
+退避重试）。`api.ts` 的 REST 请求带默认 10s 超时（上传图片 120s），避免
+弱网下单次探测永久挂住。
+
+**弱网自动重连**（`multiplexer.ts` / `backoff.ts`）：即使服务端未开
+`--reconnect`，底层 WS 断开、首次建连超时（10s）、Attach 等待 ack 超时
+（10s）都会按同一 `backoffDelay(attempt, 500ms, 30s)` 策略（带 ±20% 抖动）
+自动重试；连接恢复后对每个会话重新走三态探测再 Attach。被抢占
+（`'E' 0x01`）与已销毁/退出的通道置抑制/摘除，不随整条 WS 重开被
+reattach 复活，避免两客户端互相抢占死循环；断开弹窗的手动"重新连接"会
+清除被抢占抑制并复位退避立即探测。`online` / `visibilitychange` 回到
+前台时立即唤醒退避中的连接与通道重试并复位计数。
 
 **共享 WS 保活**：页面取得令牌并确认可访问服务端后调用
 `Multiplexer.keepAlive()`，即使没有任何会话附着也让这条唯一 WS 保持
-在线（顶部 `WS` 徽标持续有值）。无会话附着时断线按 1s 起、×2、30s
-封顶退避自动重连；有会话时仍按服务端 `SetReconnect` 下发的重连秒数与
-同一退避策略重连。
+在线（顶部 `WS` 徽标持续有值），断线按同一退避策略自动重连。旧服务端
+下发的 `SetReconnect`（`'5'`）帧仍被消费但不再决定重连节奏。
+
+**WebSocket 压缩**（`--ws-compress`，默认开）：启用 RFC 7692
+`permessage-deflate`（ContextTakeover，>128B 的消息压缩）。终端输出是
+ANSI 文本、TUI 整屏重绘重复度高，弱网下明显节省带宽；不支持扩展的
+浏览器自动明文传输，可用 `--ws-compress=false` 关闭以省服务端 CPU。
+多路复用与旧单会话路径共用同一握手配置。
+
+**status 轮询自适应**（`App.vue`）：轮询用 single-flight（同刻最多一个
+在途请求）与 8s 超时；连续失败按 2s/4s/8s/15s/30s（±20% 抖动）退避；
+页面隐藏暂停、`online`/可见立即刷新、focus 仅在数据过期（>10s）时补刷。
+清单中每个会话都有已连接的常驻页签时，正常周期从 2s 拉长到 15s ——
+进程退出由下文的 `'E' 0x03` 即时清理，空闲淘汰只作用于未附着会话。
 
 ## 3. 会话附着与抢占
 
@@ -232,8 +254,9 @@ components/TabBar.vue         顶部右侧:WS 徽标(第一段) + 设置按钮
   （§2.5），WS 断线时所有通道 `onClose`；
 - 连接级断线 → 所有通道 `onClose` → 各视图弹"连接已断开"；
 - 被抢占 → `'E' 0x01` → "会话已被其他客户端接管"弹窗，且**不自动重连**
-  （否则两个客户端互相踢）；
-- 会话销毁（`'E' 0x02`）→ `onGone` → "会话已销毁"弹窗。
+  （否则两个客户端互相踢）；手动"重新连接"可清除该抑制并重新探测附着；
+- 会话销毁（`'E' 0x02`）或进程自行退出（`'E' 0x03`）→ `onGone` → 立即移除
+  清单与页签（`TerminalPane` 同时弹"会话已销毁"态）。
 
 > 初稿写的"被抢占 → `onClose(4000)`"没有落地：多路复用下不能靠关闭码
 > 表达单个会话的命运（一条连接上还有别的会话），改用了 `'E'` 事件帧。
@@ -244,8 +267,10 @@ components/TabBar.vue         顶部右侧:WS 徽标(第一段) + 设置按钮
 
 | 场景 | 行为 |
 |---|---|
-| 服务重启 / 网络断开 | 单连接断 → 所有视图弹断开弹窗（可重新连接/自动重连，既有机制） |
-| 重连时服务端不可达 | 探测分三态：**确认**会话消失才判 gone；探测失败按 1s 起、上限 30s 退避重试，不判死（§2.5） |
+| 服务重启 / 网络断开 | 单连接断 → 所有视图弹断开弹窗，随后按 0.5s 起、上限 30s 退避自动重连（无需 `--reconnect`；online/可见即时唤醒） |
+| 重连时服务端不可达 | 探测分三态：**确认**会话消失才判 gone；探测失败按 0.5s 起、上限 30s 退避重试，不判死（§2.5） |
+| 会话进程自行退出（已附着） | 服务端在同一 WS 通道发 `'E' 0x03`；前端立即移除清单与页签，不等下一次 status 轮询（全页签已附着时轮询拉长到约 15s） |
+| WebSocket 压缩（`--ws-compress`，默认开） | 协商 RFC 7692 `permessage-deflate`（ContextTakeover；>128B 消息压缩）；不支持扩展的浏览器或 `--ws-compress=false` 时自动明文 |
 | 半开连接（对端消失、TCP 无 FIN） | 双向检测：客户端连续 3 个心跳无 Pong（前台约 15s）主动断开；服务端控制帧 ping（10s 间隔/10s 超时/连续 2 次）判死后 `CloseNow()` → 会话回 IDLE、`--timeout` 恢复生效（§2.5） |
 | Attach 不存在的会话 | `'b'` 错误 → 视图显示"会话已销毁或不存在" |
 | 同一连接重复 Attach 同一 sid | 幂等：直接返回 `'a'`（不产生第二次桥接） |
@@ -271,6 +296,9 @@ components/TabBar.vue         顶部右侧:WS 徽标(第一段) + 设置按钮
   - 第二个 WS 连接 Attach 同一会话 → 第一个连接收到 `'E' preempted`
     且状态回 IDLE，新连接收到 `'a'`；
   - WS 关闭 → 所有已附着会话回 IDLE；
+  - 进程自行退出 → 已附着通道收到 `'E' EventExited`；
+  - WebSocket 压缩：`--ws-compress` 开关协商 `permessage-deflate`，压缩开启时
+    附着/输入/输出端到端正常（`ws_compress_test.go`）；
   - Attach 已销毁/不存在的会话 → `'b'`；
   - 同一连接重复 Attach 同一 sid → 幂等，仍在用的桥接不受影响；
   - Detach → 该会话回 IDLE，同连接上的其他会话不受影响；
@@ -287,9 +315,11 @@ components/TabBar.vue         顶部右侧:WS 徽标(第一段) + 设置按钮
   `TestEncodeHostLatency` 验证编码、浏览器
   `apps/web/test/latency.test.mjs` 验证 `decodeLatencyPayload`（数值、空
   payload、非法值）与两段共用的阈值/文案；不把 S→C 帧混进浏览器编码夹具。
-- **前端**：`vue-tsc --noEmit` + `vite build`；`make test` 运行上述 Node
-  单测。人工验证项：页签切换（v-show 常驻）、两段延时显示（顶部 `WS`
-  徽标、会话 `SSH` 徽标、本地服务器无第二段、未知 `—`）、抢占/断线弹窗。
+- **前端**：`vue-tsc --noEmit` + `vite build`；`make test` 运行纯 TS Node 单测
+  （`apps/web/test/backoff.test.mjs` 指数退避/抖动边界、延迟与网络统计）。
+  人工验证项：页签切换（v-show 常驻）、两段延时显示（顶部 `WS` 徽标、会话
+  `SSH` 徽标、本地服务器无第二段、未知 `—`）、抢占/断线/自动重连弹窗、
+  终端链接左键 `noopener,noreferrer` 打开与右键复制 URL。
 
 ## 8. 分步实施
 

@@ -27,6 +27,12 @@ gossh serve
   均为独立测量、每 5 秒刷新、不求和,未知时显示 `—`;本地服务器没有 SSH
   第二段。点击 `WS` 徽标可查看网络详情:延迟、抖动、上下行速度与流量
   (仅应用层字节)
+- **弱网恢复**:WebSocket 断线、服务重启与弱网/半开连接自动带抖动指数退避重连
+  (0.5s → 30s,无需 `--reconnect`);页面隐藏暂停状态轮询,`online`/可见时立即
+  唤醒退避重试。终端流量默认启用 RFC 7692 `permessage-deflate` 压缩
+  (关闭用 `--ws-compress=false`)
+- **终端链接**:左键以 `noopener,noreferrer` 打开 http(s) 链接(不泄露 Referer);
+  链接上右键直接复制 URL,普通终端区域保留浏览器原生右键菜单
 - **凭据**:私钥文件路径引用、ssh-agent、密码;密码与密钥口令经系统 keyring
   (Linux Secret Service / macOS Keychain / Windows Credential Manager)加密保存,
   无 keyring 守护进程时自动回退为内存保存

@@ -34,6 +34,15 @@ the process.
   and show `—` while unknown; the local server has no SSH segment. Click
   the `WS` badge for connection details: latency, jitter, upload/download
   speed and traffic (application-layer bytes only)
+- **Resilient connection**: WebSocket drops, server restarts and slow
+  networks recover automatically with jittered exponential backoff (0.5s →
+  30s, no `--reconnect` needed); hidden tabs pause status polling and
+  `online`/visible events wake retries immediately. Terminal traffic uses
+  RFC 7692 `permessage-deflate` by default (disable with
+  `--ws-compress=false`)
+- **Terminal links**: left-click opens http(s) links with
+  `noopener,noreferrer` (no Referer leaked); right-click on a link copies
+  its URL, while normal terminal areas keep the browser context menu
 - **Credentials**: private key paths, ssh-agent, or passwords; passwords
   and key passphrases are stored encrypted in the system keyring
   (Linux Secret Service / macOS Keychain / Windows Credential Manager),
