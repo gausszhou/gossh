@@ -83,7 +83,6 @@ the process.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/gausszhou/gossh/main/scripts/install.sh | sh
-# options: sh install.sh --version v0.0.1 --prefix ~/.local --repo owner/gossh
 ```
 
 The script runs the same flow on every platform: detect OS/arch → download the
@@ -99,7 +98,6 @@ PowerShell profile instead of `.bashrc`):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File install.ps1
-# options: -Version v0.0.1 -Prefix D:\tools -Repo owner/gossh
 ```
 
 or build from source (Go 1.26+; a frontend build needs Node 18+ / pnpm):

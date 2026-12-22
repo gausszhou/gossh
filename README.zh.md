@@ -60,7 +60,6 @@ gossh serve
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/gausszhou/gossh/main/scripts/install.sh | sh
-# 选项:sh install.sh --version v0.0.1 --prefix ~/.local --repo owner/gossh
 ```
 
 脚本流程(所有平台一致):检测 OS/架构 → 下载平台压缩包(tar.gz)并校验 sha256 →
@@ -74,7 +73,6 @@ Windows 原生 PowerShell 安装(与 install.sh 同流程,注册 PATH 到 PowerS
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File install.ps1
-# 选项:-Version v0.0.1 -Prefix D:\tools -Repo owner/gossh
 ```
 
 或源码构建(Go 1.26+,前端构建需 Node 18+ / pnpm):
