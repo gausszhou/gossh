@@ -77,6 +77,7 @@
             @tab-title="(ti) => onTabTitle(tab, ti)"
             @credential-required="(msg) => onPaneCredentialRequired(tab, msg)"
             @paste-error="(msg) => showToast(t('paste.failed').replace('%s', msg))"
+            @link-copied="(status) => showToast(status === 'copied' ? t('link.copied') : t('link.copyFailed'))"
             @gone="onPaneGone(tab)"
           />
         </template>

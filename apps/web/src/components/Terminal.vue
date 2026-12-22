@@ -1,5 +1,6 @@
 <template>
-  <!-- 不拦截右键:保留浏览器原生上下文菜单(复制/检查元素等) -->
+  <!-- 普通区域不拦截右键:保留浏览器原生上下文菜单(复制/检查元素等);
+       链接上右键由终端自己复制 URL(终端链接不是 DOM <a>) -->
   <div ref="terminalEl" class="terminal-container"></div>
 </template>
 
@@ -12,7 +13,7 @@ import { WebglAddon } from '@xterm/addon-webgl'
 import { ImageAddon } from '@xterm/addon-image'
 import '@xterm/xterm/css/xterm.css'
 import { currentTheme, onThemeChange, type Theme } from '../utils/theme'
-import { useXTermClipboard, loadClipboardAddon } from '../utils/clipboard'
+import { useXTermClipboard, loadClipboardAddon, copyToClipboard } from '../utils/clipboard'
 import { installImagePaste } from '../utils/image-paste'
 
 const props = defineProps<{
@@ -29,6 +30,8 @@ const emit = defineEmits<{
     // 服务端 SetWindowTitle 帧;不再直接写 document.title,
     // 由上层(pane 头部)决定如何展示。
     (e: 'title', title: string): void
+    // 右键复制链接的结果(成功/失败),由上层显示短暂提示。
+    (e: 'link-copied', status: 'copied' | 'failed'): void
 }>()
 
 // VSCode 集成终端默认字体(platform monospace)的跨平台栈:
@@ -47,6 +50,11 @@ let fitRaf = 0
 let unsubscribeTheme: (() => void) | null = null
 // 浏览器图片粘贴监听(xterm 根元素捕获阶段)的卸载函数
 let disposeImagePaste: (() => void) | null = null
+// 当前鼠标悬停的链接文本。xterm 的链接是画布上的文本区域而不是 DOM <a>,
+// 浏览器右键菜单拿不到 URL,只能自己记录 hover 到的链接供 contextmenu 使用。
+let hoveredLink: string | null = null
+// 连续右键多个链接时,只让最后一次复制的结果弹提示,避免旧 Promise 覆盖新提示。
+let linkCopySeq = 0
 
 // 终端内部配色跟随亮/暗主题(与页面 CSS 变量一致)。暗色终端面取
 // #0c0c0c(Windows Terminal Campbell 底色),比编辑器面 #1f1f1f 更深。
@@ -79,11 +87,28 @@ onMounted(() => {
     fontSize: 14,
     fontFamily: FONT_FAMILY,
     theme: terminalTheme(currentTheme()),
+    // OSC 8 超链接也走同一套打开/悬停逻辑:否则 xterm 默认 handler 会用
+    // window.open() 且不带 noreferrer/opener 隔离。OscLinkProvider 默认
+    // 只放行 http(s) 协议,openLink 里再校验一次。
+    linkHandler: {
+      activate: (event, uri) => { openLink(event, uri) },
+      hover: (_event, uri) => { hoveredLink = uri },
+      leave: clearHoveredLink,
+    },
   })
 
   fitAddon = new FitAddon()
   term.loadAddon(fitAddon)
-  term.loadAddon(new WebLinksAddon())
+  // 显式用 noopener,noreferrer 打开链接:不把当前 gossh 页面地址作为 Referer
+  // 发给目标站,也不向目标站暴露 window.opener。hover/leave 记录链接文本,
+  // 让右键可以复制 URL(终端里没有真正的 <a> 元素)。
+  term.loadAddon(new WebLinksAddon(
+    (event, uri) => { openLink(event, uri) },
+    {
+      hover: (_event, text) => { hoveredLink = text },
+      leave: clearHoveredLink,
+    },
+  ))
   // OSC 52:终端内程序(vim/tmux/ssh)读写浏览器系统剪贴板
   loadClipboardAddon(term)
 
@@ -110,6 +135,10 @@ onMounted(() => {
 
   term.open(terminalEl.value!)
 
+  const el = terminalEl.value!
+  el.addEventListener('contextmenu', onTerminalContextMenu, true)
+  el.addEventListener('mouseleave', clearHoveredLink)
+
   // 复制/粘贴快捷键(Ctrl+Shift+C/V、Ctrl+C 选区复制、Ctrl+V 粘贴)
   useXTermClipboard(term)
   if (props.uploadPastedImage) {
@@ -122,6 +151,10 @@ onMounted(() => {
   // xterm 解析后经 onTitleChange 上报,上层据此更新页签标题
   // (GNOME-Shell 风格:标题由程序自动命名/更新)。
   term.onTitleChange((title) => emit('title', title))
+  // 终端输出/滚动后,鼠标未移动时旧的 hover 链接文本可能已被覆盖或滚走;
+  // 清掉它,避免右键复制到过期 URL(用户重新移动鼠标即可再次 hover)。
+  term.onWriteParsed(clearHoveredLink)
+  term.onScroll(clearHoveredLink)
 
   // xterm.css 的 .terminal 规则自带默认等宽字体;显式覆盖到元素上,
   // 保证 WebGL 与 DOM 两种渲染路径都使用配置的字体栈。
@@ -159,6 +192,11 @@ onBeforeUnmount(() => {
   resizeObserver = null
   if (fitRaf) cancelAnimationFrame(fitRaf)
   fitRaf = 0
+  const el = terminalEl.value
+  el?.removeEventListener('contextmenu', onTerminalContextMenu, true)
+  el?.removeEventListener('mouseleave', clearHoveredLink)
+  hoveredLink = null
+  linkCopySeq++
   unsubscribeTheme?.()
   disposeImagePaste?.()
   disposeImagePaste = null
@@ -268,6 +306,41 @@ function deactivate() {
 
 function close() {
   term?.dispose()
+}
+
+function clearHoveredLink(): void {
+  hoveredLink = null
+}
+
+function isHttpUrl(uri: string): boolean {
+  try {
+    const protocol = new URL(uri).protocol
+    return protocol === 'http:' || protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+// 打开外部链接:只允许 http(s),并显式带 noopener,noreferrer。
+// xterm 5.5 的 Linkifier 在任意鼠标键抬起时都会调 activate,右键这里
+// 只交给 contextmenu 复制链接,不能顺带打开新标签页。
+function openLink(event: MouseEvent, uri: string): void {
+  if (event.button !== 0 || !isHttpUrl(uri)) return
+  window.open(uri, '_blank', 'noopener,noreferrer')
+}
+
+// 桌面右键落在链接上时,终端没有 DOM <a>,原生菜单的"复制"拿不到链接;
+// 这里直接复制悬停链接并阻止原生菜单。普通区域仍保留浏览器原生菜单。
+function onTerminalContextMenu(e: Event): void {
+  if (hoveredLink === null) return
+  const link = hoveredLink
+  const seq = ++linkCopySeq
+  e.preventDefault()
+  e.stopPropagation()
+  void copyToClipboard(link).then((ok) => {
+    if (seq !== linkCopySeq) return
+    emit('link-copied', ok ? 'copied' : 'failed')
+  })
 }
 
 defineExpose({

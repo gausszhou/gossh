@@ -6,6 +6,7 @@
       class="pane-terminal"
       :upload-pasted-image="uploadPastedImage"
       @title="onProgramTitle"
+      @link-copied="(status) => emit('link-copied', status)"
     />
 
     <!-- 断开 / 会话消失:VSCode 风格弹窗(异常态提示,正常态不出现) -->
@@ -61,6 +62,8 @@ const emit = defineEmits<{
     (e: 'credential-required', message: string): void
     // 浏览器图片粘贴失败(上传/远端写文件失败):上层用 toast 提示
     (e: 'paste-error', message: string): void
+    // 右键复制终端链接的结果:上层用 toast 提示
+    (e: 'link-copied', status: 'copied' | 'failed'): void
     // 会话已确定结束(销毁/进程退出/重建失败):上层立即清理清单与页签
     (e: 'gone'): void
 }>()

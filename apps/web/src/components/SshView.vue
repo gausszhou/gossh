@@ -25,6 +25,7 @@
       @tab-title="(ti) => emit('tab-title', ti)"
       @credential-required="(msg) => emit('credential-required', msg)"
       @paste-error="(msg) => emit('paste-error', msg)"
+      @link-copied="(status) => emit('link-copied', status)"
       @gone="emit('gone')"
     />
   </div>
@@ -53,6 +54,7 @@ const emit = defineEmits<{
     (e: 'tab-title', title: string): void
     (e: 'credential-required', message: string): void
     (e: 'paste-error', message: string): void
+    (e: 'link-copied', status: 'copied' | 'failed'): void
     (e: 'gone'): void
 }>()
 

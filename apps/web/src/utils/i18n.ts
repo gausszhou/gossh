@@ -50,6 +50,8 @@ const messages: Record<Lang, Record<string, string>> = {
         'token.invalid': '令牌不能为空或被拒绝,请核对服务端打印的 URL。',
         // ── 终端内粘贴 ──
         'paste.failed': '粘贴图片失败:%s',
+        'link.copied': '已复制链接',
+        'link.copyFailed': '复制链接失败',
         // ── 主机列表 ──
         'host.title': '主机',
         'host.collapse': '折叠主机列表',
@@ -202,6 +204,8 @@ const messages: Record<Lang, Record<string, string>> = {
         'token.invalid': 'Token cannot be empty or was rejected; check the URL printed by the server.',
         // ── Terminal paste ──
         'paste.failed': 'Image paste failed: %s',
+        'link.copied': 'Link copied',
+        'link.copyFailed': 'Failed to copy link',
         // ── Host list ──
         'host.title': 'Hosts',
         'host.collapse': 'Collapse host list',
