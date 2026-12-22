@@ -59,11 +59,13 @@ function authHeaders(extra?: HeadersInit): HeadersInit {
     return headers
 }
 
-async function errorMessage(res: Response, fallback: string): Promise<string> {
+async function errorMessage(res: Response, fallback: string, signal?: AbortSignal): Promise<string> {
     try {
         const body = await res.json()
         if (body && typeof body.error === 'string') return body.error
-    } catch {
+    } catch (err) {
+        // 读取错误体时被超时/取消打断:必须向上抛,不能误判成服务端明确响应。
+        if (signal?.aborted) throw err
         // 非 JSON 错误体,用默认消息
     }
     return fallback
@@ -75,10 +77,17 @@ const DEFAULT_FETCH_TIMEOUT_MS = 10_000
 const DELETE_TIMEOUT_MS = 8_000
 const UPLOAD_TIMEOUT_MS = 120_000
 
-// timedFetch 给 fetch 加超时,并兼容调用方自己的 AbortSignal(例如 status
-// 轮询的 8s 取消)。超时抛普通 Error(name=TimeoutError):probeSession 等
-// 靠"是否是 APIError"区分服务端明确拒绝与网络没问到,超时必须属于后者。
-async function timedFetch(url: string, init?: RequestInit, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS): Promise<Response> {
+// timedRequest 给整个请求(含响应体读取)加超时,并兼容调用方自己的
+// AbortSignal(例如 status 轮询的 8s 取消)。定时器只在 consume 完成或
+// 抛错后清理,避免响应头到了但响应体在弱网下卡死时请求无限挂起。
+// 超时抛普通 Error(name=TimeoutError):probeSession 等靠"是否是 APIError"
+// 区分服务端明确拒绝与网络没问到,超时必须属于后者。
+async function timedRequest<T>(
+    url: string,
+    init: RequestInit | undefined,
+    timeoutMs: number,
+    consume: (res: Response, signal: AbortSignal) => Promise<T>,
+): Promise<T> {
     const external = init?.signal ?? undefined
     const controller = new AbortController()
     let timedOut = false
@@ -95,8 +104,10 @@ async function timedFetch(url: string, init?: RequestInit, timeoutMs = DEFAULT_F
         }, timeoutMs)
     }
     try {
-        return await fetch(url, { ...init, signal: controller.signal })
+        const res = await fetch(url, { ...init, signal: controller.signal })
+        return await consume(res, controller.signal)
     } catch (err) {
+        if (err instanceof APIError) throw err
         if (timedOut) {
             const timeoutErr = new Error(`request to ${url} timed out after ${timeoutMs}ms`)
             timeoutErr.name = 'TimeoutError'
@@ -113,23 +124,32 @@ async function timedFetch(url: string, init?: RequestInit, timeoutMs = DEFAULT_F
 export async function fetchJSON<T>(url: string, init?: RequestInit): Promise<T> {
     const method = init?.method || 'GET'
     logger.debug('api', '%s %s', method, url)
-    const res = await timedFetch(url, { ...init, headers: authHeaders(init?.headers) })
-    if (!res.ok) {
-        const message = await errorMessage(res, `request to ${url} failed with status ${res.status}`)
-        logger.warn('api', '%s %s -> %d: %s', method, url, res.status, message)
-        throw new APIError(res.status, message)
-    }
-    return res.json() as Promise<T>
+    return timedRequest(
+        url,
+        { ...init, headers: authHeaders(init?.headers) },
+        DEFAULT_FETCH_TIMEOUT_MS,
+        async (res, signal) => {
+            if (!res.ok) {
+                const message = await errorMessage(res, `request to ${url} failed with status ${res.status}`, signal)
+                logger.warn('api', '%s %s -> %d: %s', method, url, res.status, message)
+                throw new APIError(res.status, message)
+            }
+            return (await res.json()) as T
+        },
+    )
 }
 
-// fetchRaw 用于二进制流(下载)或原始 body(上传)。
+// fetchRaw 用于不需要读取响应体的原始请求(如 DELETE)。超时覆盖到响应头
+// 返回;需要读取 JSON 响应体的调用点走 timedRequest(如 fetchJSON /
+// uploadSessionImage),让超时覆盖整个响应体读取。
 async function fetchRaw(url: string, init?: RequestInit, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS): Promise<Response> {
-    const res = await timedFetch(url, { ...init, headers: authHeaders(init?.headers) }, timeoutMs)
-    if (!res.ok) {
-        const message = await errorMessage(res, `request to ${url} failed with status ${res.status}`)
-        throw new APIError(res.status, message)
-    }
-    return res
+    return timedRequest(url, { ...init, headers: authHeaders(init?.headers) }, timeoutMs, async (res, signal) => {
+        if (!res.ok) {
+            const message = await errorMessage(res, `request to ${url} failed with status ${res.status}`, signal)
+            throw new APIError(res.status, message)
+        }
+        return res
+    })
 }
 
 // ── 错误分类 ──
@@ -258,16 +278,23 @@ export interface PastedImage {
 }
 
 export async function uploadSessionImage(id: string, image: Blob): Promise<PastedImage> {
-    const res = await fetchRaw(
-        `/api/sessions/${encodeURIComponent(id)}/paste-image`,
+    const url = `/api/sessions/${encodeURIComponent(id)}/paste-image`
+    return timedRequest(
+        url,
         {
             method: 'POST',
             headers: image.type ? { 'Content-Type': image.type } : undefined,
             body: image,
         },
         UPLOAD_TIMEOUT_MS,
+        async (res, signal) => {
+            if (!res.ok) {
+                const message = await errorMessage(res, `request to ${url} failed with status ${res.status}`, signal)
+                throw new APIError(res.status, message)
+            }
+            return (await res.json()) as PastedImage
+        },
     )
-    return res.json() as Promise<PastedImage>
 }
 
 // ── 主机清单(host inventory) ──

@@ -28,9 +28,11 @@ export const EVENT_PREEMPTED = 0x01 // 被其他客户端接管
 export const EVENT_DESTROYED = 0x02 // 会话已销毁
 export const EVENT_EXITED = 0x03 // 会话进程自行退出(非 REST 销毁)
 
-// SERVER_UNREACHABLE:通道探测不到服务端时回给视图的标记(不是可直接展示
-// 的文案)。视图识别它后换成当前语言的提示(见 TerminalPane 的 onDisconnect)。
-export const SERVER_UNREACHABLE = 'server unreachable, retrying'
+// DisconnectNotice 是断开原因的离散表示,避免把内部标记("服务端暂时不可达")
+// 与可直接展示的文案混在同一个字符串里;由上层决定是否翻译成用户文案。
+export type DisconnectNotice =
+    | { kind: 'message'; message: string }
+    | { kind: 'unreachable' }
 
 // 握手完成前上行帧缓存的上限(见 SessionChannel.pending)。
 const PENDING_LIMIT = 64
@@ -124,7 +126,7 @@ export interface ChannelHandlers {
     /** 会话事件:'E' 帧的 status。 */
     onEvent?: (status: number) => void
     /** 通道关闭(连接断开或本地 close)。 */
-    onClose?: (reason: string) => void
+    onClose?: (notice: DisconnectNotice) => void
     /** 重连前确认会话是否仍在,三态见 SessionResolution。 */
     resolve?: () => Promise<SessionResolution>
     /** 重连前发现会话已不存在(被销毁/淘汰)。 */
@@ -214,19 +216,22 @@ export class SessionChannel {
     }
 
     _deliverGone(): void {
-        if (this.closed) return
+        // 允许在断开(closed=true)后仍通知:断线重连的三态探测确认 gone 时,
+        // 通道可能已因底层连接断开而关闭,但上层仍必须收到终态回调。
         this.closed = true
+        this.opened = false
+        this.pending = []
         this.handlers.onGone?.()
     }
 
-    /** Multiplexer 在连接断开或自己移除通道时调用;reason 供上层弹窗用。 */
-    _deliverClose(reason: string): void {
+    /** Multiplexer 在连接断开或自己移除通道时调用;notice 描述断开原因。 */
+    _deliverClose(notice: DisconnectNotice): void {
         if (this.closed) return
         this.closed = true
         // 清掉 opened:重连复用这条通道(_reopen)后要重新走一遍
         // "缓存到 open 再冲刷",否则重连窗口期发的帧照样会被丢掉。
         this.opened = false
-        this.handlers.onClose?.(reason)
+        this.handlers.onClose?.(notice)
     }
 
     /** 重连后复用:清掉"已关闭/已附着"标记,让这条通道继续收帧。 */
@@ -235,16 +240,11 @@ export class SessionChannel {
         this.opened = false
     }
 
-    /** 静默摘除(抢占/销毁/AttachFail):不再回调上层,也不参与后续重连。 */
-    _suspend(): void {
+    /** 静默摘除(抢占/销毁/AttachFail/终态释放):不再回调上层,不参与重连。 */
+    _retire(): void {
         this.closed = true
         this.opened = false
         this.pending = []
-    }
-
-    /** 与 _suspend 同语义(终态释放),单独命名便于读代码。 */
-    _retire(): void {
-        this._suspend()
     }
 
     get isClosed(): boolean {

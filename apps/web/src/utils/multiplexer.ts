@@ -16,10 +16,10 @@ import {
     EVENT_PREEMPTED,
     EVENT_DESTROYED,
     EVENT_EXITED,
-    SERVER_UNREACHABLE,
 } from './session-channel'
 import { NetworkStats, type NetworkSnapshot } from './network'
 import { backoffDelay } from './backoff'
+import { onNetworkWake } from './wake'
 
 // 全局唯一的一条 WebSocket:所有会话的终端都跑在它上面,靠帧头的
 // session_id 路由。浏览器同域 ~6 条 WS 的上限因此不再限制能同时打开
@@ -79,8 +79,6 @@ interface Attachment {
     retryTimer: ReturnType<typeof setTimeout> | null
     /** 单通道重连退避计数;AttachOK 成功后清零。 */
     retryAttempt: number
-    /** 最近一次 AttachOK 后为 true;断开/超时/抢占时清零。 */
-    attached: boolean
     /**
      * 被抢占后置位:整条 WS 重开与自动重试都必须跳过,避免两客户端互相
      * 抢占死循环;只有用户手动点"重新连接"才清除。
@@ -116,11 +114,8 @@ export class Multiplexer implements ChannelWire {
     private probeIntervalMs = PING_INTERVAL_MS
 
     constructor() {
-        if (typeof window !== 'undefined') {
-            window.addEventListener('online', this.onWindowOnline)
-        }
-        if (typeof document !== 'undefined') {
-            document.addEventListener('visibilitychange', this.onVisibilityChange)
+        if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+            onNetworkWake(() => this.wakeRetries())
         }
     }
 
@@ -151,7 +146,6 @@ export class Multiplexer implements ChannelWire {
             attachTimer: null,
             retryTimer: null,
             retryAttempt: 0,
-            attached: false,
             suppressAuto: false,
         }
         this.attachments.set(sid, att)
@@ -181,12 +175,6 @@ export class Multiplexer implements ChannelWire {
         if (this.connected) this.sendFrame(encodeRouted(sid, MSG_DETACH, EMPTY))
         logger.info('mux', 'detach session=%s (%d left)', sid, this.attachments.size)
         if (this.reconnectTimer && !this.hasReconnectWork()) this.clearReconnectTimer()
-    }
-
-    /** 服务端下发的重连秒数(SetReconnect 帧):兼容旧服务端,弱网自动重连不再依赖它。 */
-    setReconnectSeconds(_seconds: number): void {
-        // 自动 reconnect 已改为固定 0.5s 起、上限 30s 的指数退避(带抖动),
-        // 即使服务端未开 --reconnect 也无需人工重连;保留方法避免旧帧报错。
     }
 
     /** 手动重连某会话来(断开弹窗里点"重新连接")。允许从被抢占抑制态恢复。 */
@@ -339,9 +327,8 @@ export class Multiplexer implements ChannelWire {
         for (const att of [...this.attachments.values()]) {
             if (att.suppressAuto) continue
             this.clearAttachmentTimers(att)
-            att.attached = false
             if (!retryable) att.suppressAuto = true
-            att.channel._deliverClose(message)
+            att.channel._deliverClose({ kind: 'message', message })
         }
         if (retryable && this.hasReconnectWork()) this.scheduleReconnect()
     }
@@ -391,7 +378,6 @@ export class Multiplexer implements ChannelWire {
         switch (f.type) {
             case MSG_ATTACH_OK:
                 this.clearAttachTimer(att)
-                att.attached = true
                 att.retryAttempt = 0
                 att.channel._deliverOpen()
                 break
@@ -409,10 +395,9 @@ export class Multiplexer implements ChannelWire {
                     // 被抢占:禁止自动重连与 WS 重开时的 reattach(避免两
                     // 客户端互相抢占死循环),但保留手动"重新连接"入口。
                     this.clearAttachmentTimers(att)
-                    att.attached = false
                     att.suppressAuto = true
                     att.channel._deliverEvent(status)
-                    att.channel._suspend()
+                    att.channel._retire()
                     break
                 }
                 if (status === EVENT_DESTROYED || status === EVENT_EXITED) {
@@ -464,7 +449,6 @@ export class Multiplexer implements ChannelWire {
         const sid = att.channel.sid
         this.clearAttachmentTimers(att)
         att.channel._reopen()
-        att.attached = false
         if (!this.sendRouted(sid, MSG_ATTACH)) return
         att.attachTimer = setTimeout(() => {
             att.attachTimer = null
@@ -477,8 +461,7 @@ export class Multiplexer implements ChannelWire {
         if (this.attachments.get(sid) !== att) return
         if (att.suppressAuto) return
         logger.warn('mux', 'attach timeout (session=%s)', sid)
-        att.attached = false
-        att.channel._deliverClose(SERVER_UNREACHABLE)
+        att.channel._deliverClose({ kind: 'unreachable' })
         this.scheduleAttachmentRetry(att)
     }
 
@@ -493,6 +476,33 @@ export class Multiplexer implements ChannelWire {
             att.retryTimer = null
             void this.reconnectAttachment(att)
         }, delay)
+    }
+
+    /**
+     * 探测某会话是否仍在:三态 alive / gone / unreachable。resolve 约定不抛,
+     * 这里仍兜底把异常归为 unreachable,绝不把探测失败判成 gone。
+     */
+    private async probeAttachment(att: Attachment): Promise<SessionResolution['kind']> {
+        const resolve = att.handlers.resolve
+        if (!resolve) return 'alive'
+        try {
+            const res = await resolve()
+            return res?.kind ?? 'alive'
+        } catch (err) {
+            logger.warn('mux', 'session probe failed (session=%s): %s', att.channel.sid, err)
+            return 'unreachable'
+        }
+    }
+
+    /** 从路由表摘除一个通道;notifyGone=true 时通知上层会话已不存在。 */
+    private dropAttachment(att: Attachment, notifyGone: boolean): void {
+        const sid = att.channel.sid
+        if (this.attachments.get(sid) !== att) return
+        this.attachments.delete(sid)
+        this.clearAttachmentTimers(att)
+        if (notifyGone) att.channel._deliverGone()
+        else att.channel._retire()
+        if (this.reconnectTimer && !this.hasReconnectWork()) this.clearReconnectTimer()
     }
 
     /**
@@ -511,29 +521,18 @@ export class Multiplexer implements ChannelWire {
             void this.reconnectAll()
             return
         }
-        const resolve = att.handlers.resolve
-        if (resolve) {
-            let res: SessionResolution | undefined
-            try {
-                res = await resolve()
-            } catch (err) {
-                logger.warn('mux', 'session probe failed (session=%s): %s', sid, err)
-                res = { kind: 'unreachable' }
-            }
-            if (this.attachments.get(sid) !== att || att.suppressAuto) return
-            if (res?.kind === 'gone') {
-                this.attachments.delete(sid)
-                this.clearAttachmentTimers(att)
-                att.channel._deliverGone()
-                if (this.reconnectTimer && !this.hasReconnectWork()) this.clearReconnectTimer()
-                return
-            }
-            if (res?.kind === 'unreachable') {
-                logger.warn('mux', 'session probe unreachable, retrying (session=%s)', sid)
-                att.channel._deliverClose(SERVER_UNREACHABLE)
-                this.scheduleAttachmentRetry(att)
-                return
-            }
+        const outcome = await this.probeAttachment(att)
+        if (this.attachments.get(sid) !== att || att.suppressAuto) return
+        if (outcome === 'gone') {
+            logger.warn('mux', 'session probe confirmed gone (session=%s)', sid)
+            this.dropAttachment(att, true)
+            return
+        }
+        if (outcome === 'unreachable') {
+            logger.warn('mux', 'session probe unreachable, retrying (session=%s)', sid)
+            att.channel._deliverClose({ kind: 'unreachable' })
+            this.scheduleAttachmentRetry(att)
+            return
         }
         this.sendAttach(att)
     }
@@ -646,26 +645,14 @@ export class Multiplexer implements ChannelWire {
             for (const att of [...this.attachments.values()]) {
                 if (att.suppressAuto) continue
                 const sid = att.channel.sid
-                const resolve = att.handlers.resolve
-                if (!resolve) continue
-                let res: SessionResolution | undefined
-                try {
-                    res = await resolve()
-                } catch (err) {
-                    logger.warn('mux', 'session probe failed (session=%s): %s', sid, err)
-                    res = { kind: 'unreachable' }
-                }
+                const outcome = await this.probeAttachment(att)
                 if (this.attachments.get(sid) !== att) continue
-                if (res?.kind === 'unreachable') {
+                if (outcome === 'unreachable') {
                     logger.warn('mux', 'session probe unreachable, retrying (session=%s)', sid)
                     this.scheduleReconnect()
                     return
                 }
-                if (res?.kind === 'gone') {
-                    this.attachments.delete(sid)
-                    this.clearAttachmentTimers(att)
-                    att.channel._deliverGone()
-                }
+                if (outcome === 'gone') this.dropAttachment(att, true)
             }
             if (!this.hasReconnectWork()) {
                 logger.warn('mux', 'no live sessions left, stop reconnecting')
@@ -697,15 +684,6 @@ export class Multiplexer implements ChannelWire {
             att.retryAttempt = 0
             void this.reconnectAttachment(att)
         }
-    }
-
-    private readonly onWindowOnline = () => {
-        this.wakeRetries()
-    }
-
-    private readonly onVisibilityChange = () => {
-        if (typeof document !== 'undefined' && document.hidden) return
-        this.wakeRetries()
     }
 
     /** 摘掉 socket 的回调再关,避免 close 事件又触发一轮重连。 */

@@ -1,6 +1,6 @@
 import { logger } from './logger'
 import { getMultiplexer } from './multiplexer'
-import { EVENT_PREEMPTED, EVENT_DESTROYED, EVENT_EXITED, type SessionResolution } from './session-channel'
+import { EVENT_PREEMPTED, EVENT_DESTROYED, EVENT_EXITED, type DisconnectNotice, type SessionResolution } from './session-channel'
 import { decodeLatencyPayload } from './latency'
 
 // 终端收发层:一个会话一条逻辑通道,通道跑在全局共享的那条 WebSocket 上
@@ -46,7 +46,7 @@ export interface TermHandle {
 
 export interface WSHooks {
     onConnect?: () => void
-    onDisconnect?: (message: string) => void
+    onDisconnect?: (notice: DisconnectNotice) => void
     onGone?: () => void
     // 第二段实测 RTT(毫秒):gossh 服务端 ↔ 该会话所连主机。由上层展示
     // 在会话工具条;null 表示未知(未测得、探测超时或通道断开)。
@@ -130,12 +130,10 @@ export function openTerminalWS(term: TermHandle, sessionId: string, hooks: WSHoo
                     break
                 case MSG_PREFERENCES:
                     break // xterm 构造参数已配置,无需动态应用
-                case MSG_RECONNECT: {
+                case MSG_RECONNECT:
                     // 兼容旧服务端的 SetReconnect 帧;弱网 P0 后自动重连不再
-                    // 由 --reconnect 授权,固定按 0.5s 退避重试。
-                    mux.setReconnectSeconds(Number(decoder.decode(payload)) || 0)
+                    // 由 --reconnect 授权,固定按 0.5s 退避重试,这里忽略。
                     break
-                }
                 case MSG_HOST_LATENCY: {
                     hooks.onHostLatency?.(decodeLatencyPayload(payload))
                     break
@@ -189,17 +187,17 @@ export function openTerminalWS(term: TermHandle, sessionId: string, hooks: WSHoo
                 clearTimers()
                 inputEnabled = false
                 term.deactivate()
-                hooks.onDisconnect?.(PREEMPTED_MESSAGE)
+                hooks.onDisconnect?.({ kind: 'message', message: PREEMPTED_MESSAGE })
                 hooks.onHostLatency?.(null)
             }
         },
 
-        onClose: (message) => {
+        onClose: (notice) => {
             clearTimers()
             inputEnabled = false
             term.deactivate()
-            logger.info('ws', 'closed session=%s msg=%s', sessionId, message)
-            hooks.onDisconnect?.(message)
+            logger.info('ws', 'closed session=%s notice=%s', sessionId, notice.kind)
+            hooks.onDisconnect?.(notice)
             hooks.onHostLatency?.(null)
         },
 

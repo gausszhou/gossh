@@ -175,6 +175,7 @@ import { logger } from './utils/logger'
 import { loadTabOrder, saveTabOrder } from './utils/tabOrder'
 import { getMultiplexer } from './utils/multiplexer'
 import { jitterDelay } from './utils/backoff'
+import { onNetworkWake } from './utils/wake'
 import type { AppTab, CredentialPayload, Host, StateDescription } from './utils/types'
 
 // ── 主题 / 设置 ──
@@ -692,26 +693,16 @@ function startPolling() {
 
 // 页面隐藏暂停轮询;回到前台/网络恢复立即刷新并复位退避。
 // focus 只在数据已过期时补一次,避免频繁切窗口造成请求风暴。
-function onVisibilityChange() {
+function onNetworkResume() {
     if (!pollStarted || pollDisposed) return
-    if (document.hidden) {
-        clearPollTimer()
-        return
-    }
     statusFailures = 0
     clearPollTimer()
     void refreshStatus()
 }
 
-function onWindowOnline() {
+function onNetworkHidden() {
     if (!pollStarted || pollDisposed) return
-    statusFailures = 0
-    if (document.hidden) {
-        clearPollTimer()
-        return
-    }
     clearPollTimer()
-    void refreshStatus()
 }
 
 function onWindowFocus() {
@@ -823,6 +814,7 @@ function submitToken() {
 // ── 第一段延时:共享 WS 的连接级 RTT(全局唯一,顶部 WS 徽标展示) ──
 const wsLatency = ref<number | null>(null)
 let latencyUnsub: (() => void) | null = null
+let unsubscribeWake: (() => void) | null = null
 
 // ── 启动 ──
 const booting = ref(true)
@@ -833,8 +825,7 @@ onMounted(async () => {
 
     // 监听器在 boot 最前面注册:空清单分支会直接 return、以及 await 期间
     // online/可见性事件不能漏掉;是否触发刷新由 pollStarted 门控。
-    document.addEventListener('visibilitychange', onVisibilityChange)
-    window.addEventListener('online', onWindowOnline)
+    unsubscribeWake = onNetworkWake(onNetworkResume, onNetworkHidden)
     window.addEventListener('focus', onWindowFocus)
 
     // 先订阅共享 WS 的全局延时;连接在认证成功后再保活建立。
@@ -920,8 +911,8 @@ onMounted(async () => {
 onBeforeUnmount(() => {
     pollDisposed = true
     clearPollTimer()
-    document.removeEventListener('visibilitychange', onVisibilityChange)
-    window.removeEventListener('online', onWindowOnline)
+    unsubscribeWake?.()
+    unsubscribeWake = null
     window.removeEventListener('focus', onWindowFocus)
     statusAbort?.abort()
     statusQueuedManual = false

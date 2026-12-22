@@ -37,10 +37,11 @@ import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import Terminal from './Terminal.vue'
 import { openTerminalWS, type TermHandle, type WSWrapper } from '../utils/ws'
 import { probeSession, APIError, createSession, isCredentialError, uploadSessionImage } from '../utils/api'
-import { SERVER_UNREACHABLE, type SessionResolution } from '../utils/session-channel'
+import type { SessionResolution } from '../utils/session-channel'
 import { t } from '../utils/i18n'
 import { logger } from '../utils/logger'
 import { backoffDelay } from '../utils/backoff'
+import { onNetworkWake } from '../utils/wake'
 
 const props = defineProps<{
     sessionId: string
@@ -109,6 +110,7 @@ const resolveSession = async (): Promise<SessionResolution> => {
 // run_count+1)。失败要分两类:服务端给出错误响应(命令非法等)说明复活
 // 确实不可行 → gone;连不上服务端 → unreachable,会话本身可能还在,
 // 不能判死。重建缺少凭据 → 上报上层弹凭据框。
+let credentialPending = false
 async function rebuildSession(): Promise<SessionResolution> {
     logger.info('attach', 'session %s gone, rebuilding on host %s', props.sessionId, props.hostId)
     try {
@@ -118,6 +120,7 @@ async function rebuildSession(): Promise<SessionResolution> {
     } catch (err) {
         if (isCredentialError(err)) {
             const message = err instanceof Error ? err.message : String(err)
+            credentialPending = true
             emit('credential-required', message)
             // 凭据确认后由上层 reattach 重试;这里不排重试,也不显示终态。
             return { kind: 'gone' }
@@ -153,6 +156,7 @@ let retryTimer: ReturnType<typeof setTimeout> | null = null
 let retryAttempt = 0
 // 组件卸载后不能再排重试/写状态(异步 resolveSession 可能晚于 unmount 返回)。
 let disposed = false
+let unsubscribeWake: (() => void) | null = null
 
 function clearRetryTimer() {
     if (retryTimer) {
@@ -175,19 +179,11 @@ function scheduleAttachRetry() {
 
 // online / 页面回到可见:若正在等首次附着重试,立即重试并复位退避。
 function wakeAttachRetry() {
-    if (disposed || document.hidden) return
+    if (disposed) return
     if (!retryTimer) return
     retryAttempt = 0
     clearRetryTimer()
     attach(true)
-}
-
-function onWindowOnline() {
-    wakeAttachRetry()
-}
-
-function onVisibilityChange() {
-    wakeAttachRetry()
 }
 
 // attach 建立(或重建)通道。silent=true 时不重置连接态与弹窗文案 ——
@@ -198,6 +194,7 @@ function attach(silent = false) {
         // 用户手动点击/首次挂载:收起此前排的退避重试,避免两条重试链并存。
         clearRetryTimer()
         retryAttempt = 0
+        credentialPending = false
         connState.value = 'connecting'
         overlayMessage.value = ''
     }
@@ -221,6 +218,9 @@ function attach(silent = false) {
             connState.value = 'gone'
             overlayMessage.value = t('dialog.goneMsg')
             emit('host-latency', null)
+            // 重建缺凭据只是暂时停在凭据弹窗后等 reattach,不能当终态摘页签;
+            // 其余确认 gone(不存在/重建被拒)立即通知上层清理清单与页签。
+            if (!credentialPending) emit('gone')
             return
         }
         logger.info('attach', 'session resolved ok (session=%s)', res.id)
@@ -235,12 +235,12 @@ function attach(silent = false) {
                     retryAttempt = 0
                     connState.value = 'connected'
                 },
-                onDisconnect: (message) => {
+                onDisconnect: (notice) => {
                     if (disposed) return
+                    const message = notice.kind === 'unreachable' ? t('dialog.unreachable') : notice.message
                     logger.warn('attach', 'disconnected (session=%s): %s', props.sessionId, message)
                     connState.value = 'disconnected'
-                    // 服务端暂时不可达是标记而非文案:换成当前语言的提示
-                    overlayMessage.value = message === SERVER_UNREACHABLE ? t('dialog.unreachable') : message
+                    overlayMessage.value = message
                     emit('host-latency', null)
                 },
                 onGone: () => {
@@ -294,8 +294,7 @@ function close() {
 onMounted(() => {
     disposed = false
     // 首次附着若因服务端不可达在退避,online/回到可见时立即补一次。
-    window.addEventListener('online', onWindowOnline)
-    document.addEventListener('visibilitychange', onVisibilityChange)
+    unsubscribeWake = onNetworkWake(wakeAttachRetry)
     attach()
     // 新建会话的 pane 挂载即激活:props.active 初始为 true,下方 watcher
     // 只在值变化时回调,不会触发;这里补一次 fit + 聚焦(子 Terminal
@@ -329,8 +328,8 @@ onBeforeUnmount(() => {
     disposed = true
     logger.info('attach', 'detach/unmount (session=%s)', props.sessionId)
     clearRetryTimer()
-    window.removeEventListener('online', onWindowOnline)
-    document.removeEventListener('visibilitychange', onVisibilityChange)
+    unsubscribeWake?.()
+    unsubscribeWake = null
     wsWrapper?.close()
     wsWrapper = null
     emit('host-latency', null)
