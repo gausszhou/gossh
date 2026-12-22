@@ -4,6 +4,7 @@ import {
     SessionChannel,
     type ChannelHandlers,
     type ChannelWire,
+    type SessionResolution,
     encodeRouted,
     encodeConnLevel,
     decodeRouted,
@@ -12,8 +13,13 @@ import {
     MSG_ATTACH_OK,
     MSG_ATTACH_FAIL,
     MSG_SESSION_EVENT,
+    EVENT_PREEMPTED,
+    EVENT_DESTROYED,
+    EVENT_EXITED,
+    SERVER_UNREACHABLE,
 } from './session-channel'
 import { NetworkStats, type NetworkSnapshot } from './network'
+import { backoffDelay } from './backoff'
 
 // 全局唯一的一条 WebSocket:所有会话的终端都跑在它上面,靠帧头的
 // session_id 路由。浏览器同域 ~6 条 WS 的上限因此不再限制能同时打开
@@ -34,8 +40,16 @@ const PING_INTERVAL_MS = 5000
 // 用计数而不是"多久没收到 Pong":后台标签页的定时器被节流到分钟级是
 // 合法行为,墙钟判断会误杀健康但被节流的连接;计数只在"发了没回"时增长。
 const PONG_MISS_LIMIT = 3
-// 探测不到服务端时的退避上限。
+// 自动重连退避:即使服务端未开 --reconnect 也自动重试,首轮约 0.5s,
+// 翻倍增长,上限 30s,带抖动(防止多通道同时醒来打满刚恢复的服务端)。
+const RECONNECT_BASE_MS = 500
 const RETRY_MAX_MS = 30_000
+// WS 握手/重连建连的上界:浏览器 WebSocket 在黑洞网络下可能长时间停在
+// CONNECTING,没有超时会让共享连接永远挂着且不会重试。
+const WS_OPEN_TIMEOUT_MS = 10_000
+// Attach 等待服务端 AttachOK/AttachFail 的上界:超过就按断开处理并退避重试,
+// 否则半开/服务端卡住时面板会永久停在 connecting。
+const ATTACH_TIMEOUT_MS = 10_000
 
 const EMPTY = new Uint8Array(0)
 const decoder = new TextDecoder()
@@ -49,6 +63,8 @@ function disconnectMessage(code: number, text: string): string {
             return 'Network connection lost'
         case 1011:
             return 'Server error'
+        case 1013:
+            return 'Session is already attached by another client'
         default:
             return 'Connection closed'
     }
@@ -57,18 +73,32 @@ function disconnectMessage(code: number, text: string): string {
 interface Attachment {
     channel: SessionChannel
     handlers: ChannelHandlers
+    /** 等待 AttachOK/AttachFail 的定时器。 */
+    attachTimer: ReturnType<typeof setTimeout> | null
+    /** 单通道探测失败后的重试定时器(服务端不可达/attach 超时)。 */
+    retryTimer: ReturnType<typeof setTimeout> | null
+    /** 单通道重连退避计数;AttachOK 成功后清零。 */
+    retryAttempt: number
+    /** 最近一次 AttachOK 后为 true;断开/超时/抢占时清零。 */
+    attached: boolean
+    /**
+     * 被抢占后置位:整条 WS 重开与自动重试都必须跳过,避免两客户端互相
+     * 抢占死循环;只有用户手动点"重新连接"才清除。
+     */
+    suppressAuto: boolean
 }
 
 export class Multiplexer implements ChannelWire {
     private ws: WebSocket | null = null
     private attachments = new Map<string, Attachment>()
     private pingTimer: ReturnType<typeof setInterval> | null = null
+    private connectTimer: ReturnType<typeof setTimeout> | null = null
     private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+    private reconnectingAll = false
     private pendingPingAt: number | null = null
-    private reconnectSeconds = 0
     // 自上次收到 Pong 以来已发出、尚未被回应的心跳数(存活判定)。
     private pingsSincePong = 0
-    // 连续"探测不到服务端"的次数,用于重连退避;连接成功建立后清零。
+    // 连续"探测不到服务端"的次数,用于整条连接重连退避;建连成功后清零。
     private reconnectAttempt = 0
     // 共享 WS 的连接级 RTT(第一段延时)。所有会话共用同一个值,null 表示
     // 当前没有连接或尚未测得。
@@ -85,6 +115,15 @@ export class Multiplexer implements ChannelWire {
     // 打开时由 setProbeInterval(1000) 临时加快;关窗后恢复。
     private probeIntervalMs = PING_INTERVAL_MS
 
+    constructor() {
+        if (typeof window !== 'undefined') {
+            window.addEventListener('online', this.onWindowOnline)
+        }
+        if (typeof document !== 'undefined') {
+            document.addEventListener('visibilitychange', this.onVisibilityChange)
+        }
+    }
+
     // ---- 对外 API ----
 
     /** 附着一个会话,返回它的逻辑通道。重复 attach 同一 sid 会复用同一条通道。 */
@@ -92,18 +131,36 @@ export class Multiplexer implements ChannelWire {
         const existing = this.attachments.get(sid)
         if (existing) {
             existing.handlers = handlers
-            existing.channel._reopen()
+            existing.channel._setHandlers(handlers)
+            existing.suppressAuto = false
+            existing.retryAttempt = 0
+            this.clearAttachmentTimers(existing)
             logger.debug('mux', 'reusing channel for session=%s', sid)
+            if (this.connected) this.sendAttach(existing)
+            else {
+                existing.channel._reopen()
+                this.open()
+            }
             return existing.channel
         }
 
         const channel = new SessionChannel(sid, this, handlers)
-        this.attachments.set(sid, { channel, handlers })
+        const att: Attachment = {
+            channel,
+            handlers,
+            attachTimer: null,
+            retryTimer: null,
+            retryAttempt: 0,
+            attached: false,
+            suppressAuto: false,
+        }
+        this.attachments.set(sid, att)
         logger.info('mux', 'attach session=%s (%d on this connection)', sid, this.attachments.size)
 
-        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-            this.sendRouted(sid, MSG_ATTACH)
+        if (this.connected) {
+            this.sendAttach(att)
         } else {
+            channel._reopen()
             this.open() // onopen 会把表里的会话逐一附着
         }
         return channel
@@ -119,26 +176,39 @@ export class Multiplexer implements ChannelWire {
         const att = this.attachments.get(sid)
         if (!att) return
         this.attachments.delete(sid)
-        this.sendFrame(encodeRouted(sid, MSG_DETACH, EMPTY))
+        this.clearAttachmentTimers(att)
+        att.channel._retire()
+        if (this.connected) this.sendFrame(encodeRouted(sid, MSG_DETACH, EMPTY))
         logger.info('mux', 'detach session=%s (%d left)', sid, this.attachments.size)
+        if (this.reconnectTimer && !this.hasReconnectWork()) this.clearReconnectTimer()
     }
 
-    /** 服务端下发的重连秒数(SetReconnect 帧),连接级共享。 */
-    setReconnectSeconds(seconds: number): void {
-        if (seconds > 0) this.reconnectSeconds = seconds
+    /** 服务端下发的重连秒数(SetReconnect 帧):兼容旧服务端,弱网自动重连不再依赖它。 */
+    setReconnectSeconds(_seconds: number): void {
+        // 自动 reconnect 已改为固定 0.5s 起、上限 30s 的指数退避(带抖动),
+        // 即使服务端未开 --reconnect 也无需人工重连;保留方法避免旧帧报错。
     }
 
-    /** 立刻重开一条连接(断开弹窗里手动点"重新连接")。 */
-    reconnectNow(): void {
-        if (this.reconnectTimer) {
-            clearTimeout(this.reconnectTimer)
-            this.reconnectTimer = null
+    /** 手动重连某会话来(断开弹窗里点"重新连接")。允许从被抢占抑制态恢复。 */
+    reconnectSession(sid: string): void {
+        const att = this.attachments.get(sid)
+        if (!att) {
+            logger.warn('mux', 'manual reconnect for unknown session=%s', sid)
+            this.open()
+            return
         }
-        // 用户主动重连:退避从头开始。
+        att.suppressAuto = false
+        att.retryAttempt = 0
+        this.clearAttachmentTimers(att)
+        if (this.connected) {
+            void this.reconnectAttachment(att)
+            return
+        }
+        // 整条连接不在:复位总退避并立即探测重建(不再等下一次定时器)。
+        this.clearReconnectTimer()
         this.reconnectAttempt = 0
-        for (const [, att] of this.attachments) att.channel._reopen()
-        this.dropSocket()
-        this.open()
+        if (this.ws) this.dropSocket()
+        void this.reconnectAll()
     }
 
     /**
@@ -180,19 +250,41 @@ export class Multiplexer implements ChannelWire {
         const tokenQuery = token ? `?token=${encodeURIComponent(token)}` : ''
         const url = `${scheme}${window.location.host}/ws${tokenQuery}`
 
-        const ws = new WebSocket(url, WS_PROTOCOLS)
+        let ws: WebSocket
+        try {
+            ws = new WebSocket(url, WS_PROTOCOLS)
+        } catch (err) {
+            logger.warn('mux', 'websocket constructor failed: %s', err)
+            this.teardown('Connection failed', 1006)
+            return
+        }
         ws.binaryType = 'arraybuffer'
         this.ws = ws
+
+        let opened = false
+        this.clearConnectTimer()
+        this.connectTimer = setTimeout(() => {
+            if (this.ws !== ws) return
+            logger.warn('mux', 'websocket open timed out after %dms', WS_OPEN_TIMEOUT_MS)
+            this.teardown('Connection timed out', 1006)
+            try {
+                ws.close()
+            } catch {
+                // 已关闭:忽略
+            }
+        }, WS_OPEN_TIMEOUT_MS)
 
         ws.onopen = () => {
             // 旧 socket 迟到的事件:它已被更早的 error/重连替换,整段忽略,
             // 否则会用旧连接的状态清掉新连接的心跳。
             if (this.ws !== ws) return
+            opened = true
+            this.clearConnectTimer()
             logger.info('mux', 'connected, attaching %d session(s)', this.attachments.size)
             this.reconnectAttempt = 0
             this.startPing()
-            for (const sid of this.attachments.keys()) {
-                this.sendRouted(sid, MSG_ATTACH)
+            for (const att of [...this.attachments.values()]) {
+                if (!att.suppressAuto) this.sendAttach(att)
             }
         }
 
@@ -212,29 +304,46 @@ export class Multiplexer implements ChannelWire {
             if (this.ws !== ws) return
             this.teardown(disconnectMessage(ev.code, ev.reason), ev.code)
         }
+
+        ws.onerror = () => {
+            if (this.ws !== ws) return
+            // error 后 onclose 通常紧跟;这里直接走统一失败路径,避免只有
+            // error 没有 close 时干等 10s 超时才触发重连。
+            logger.warn('mux', 'websocket error (opened=%s)', opened)
+            this.teardown(disconnectMessage(1006, ''), 1006)
+            try {
+                ws.close()
+            } catch {
+                // 已关闭:忽略
+            }
+        }
     }
 
-    // teardown 是连接失效的统一收敛点(真实 close 与心跳超时共用)。
+    // teardown 是连接失效的统一收敛点(真实 close、握手超时/失败、心跳超时共用)。
     // 必须把 this.ws 摘成 null:浏览器 WebSocket 没有 terminate(),close()
     // 在半开连接上可能迟迟不回调 onclose;先摘引用并自己收尾,才能保证
     // "界面立刻显示断开、重连立刻能建新连接",旧 socket 迟到的事件会被
     // open() 里的 `this.ws !== ws` 守卫丢弃。
     private teardown(message: string, code: number): void {
         this.stopPing()
+        this.clearConnectTimer()
         // 旧连接的 RTT 采样不再代表"当前网络":清空,重连后重新积累。
         // 累计字节数保留(页面级流量),断线重连不清零。
         this.stats.clearRtt()
         this.ws = null
         this.setWsLatency(null)
         logger.info('mux', 'connection down code=%d msg=%s', code, message)
-        // 连接整体断开:所有通道收 onDisconnect(各自按 reconnectSeconds 重连)。
-        // 通道保持注册,以便重连后 onopen 重新附着它们。
-        for (const [, att] of this.attachments) att.channel._deliverClose(message)
-        if (this.attachments.size > 0) {
-            if (this.reconnectSeconds > 0) this.scheduleReconnect()
-        } else if (this.keepAliveEnabled) {
-            this.scheduleReconnect()
+        const retryable = code !== 1013
+        // 连接整体断开:所有非抑制通道收 onDisconnect,随后统一按退避重连。
+        // 被抢占抑制/已销毁的通道保持摘除或抑制,不随整条 WS 重开复活。
+        for (const att of [...this.attachments.values()]) {
+            if (att.suppressAuto) continue
+            this.clearAttachmentTimers(att)
+            att.attached = false
+            if (!retryable) att.suppressAuto = true
+            att.channel._deliverClose(message)
         }
+        if (retryable && this.hasReconnectWork()) this.scheduleReconnect()
     }
 
     // markDead:连续 PONG_MISS_LIMIT 个心跳没有回应 → 判定连接已死
@@ -281,26 +390,56 @@ export class Multiplexer implements ChannelWire {
 
         switch (f.type) {
             case MSG_ATTACH_OK:
+                this.clearAttachTimer(att)
+                att.attached = true
+                att.retryAttempt = 0
                 att.channel._deliverOpen()
                 break
-            case MSG_ATTACH_FAIL:
-                att.channel._deliverFail(decoder.decode(f.payload))
+            case MSG_ATTACH_FAIL: {
+                this.clearAttachmentTimers(att)
+                this.attachments.delete(f.sid)
+                const reason = decoder.decode(f.payload)
+                att.channel._deliverFail(reason)
+                att.channel._retire()
                 break
-            case MSG_SESSION_EVENT:
-                att.channel._deliverEvent(f.payload.length > 0 ? f.payload[0] : 0)
+            }
+            case MSG_SESSION_EVENT: {
+                const status = f.payload.length > 0 ? f.payload[0] : 0
+                if (status === EVENT_PREEMPTED) {
+                    // 被抢占:禁止自动重连与 WS 重开时的 reattach(避免两
+                    // 客户端互相抢占死循环),但保留手动"重新连接"入口。
+                    this.clearAttachmentTimers(att)
+                    att.attached = false
+                    att.suppressAuto = true
+                    att.channel._deliverEvent(status)
+                    att.channel._suspend()
+                    break
+                }
+                if (status === EVENT_DESTROYED || status === EVENT_EXITED) {
+                    // 销毁/进程自行退出是终态:从路由表摘除,未来整条 WS
+                    // 重开也不会再走到它,杜绝被 reattach 复活。
+                    this.clearAttachmentTimers(att)
+                    this.attachments.delete(f.sid)
+                    att.channel._deliverEvent(status)
+                    att.channel._retire()
+                    if (this.reconnectTimer && !this.hasReconnectWork()) this.clearReconnectTimer()
+                    break
+                }
+                att.channel._deliverEvent(status)
                 break
+            }
             default:
                 att.channel._deliverFrame(f.type, f.payload)
         }
     }
 
-    private sendRouted(sid: string, type: number, payload: Uint8Array = EMPTY): void {
+    private sendRouted(sid: string, type: number, payload: Uint8Array = EMPTY): boolean {
         const ws = this.ws
         if (!ws || ws.readyState !== WebSocket.OPEN) {
             logger.warn('mux', 'drop frame 0x%s for %s: socket not open', type.toString(16), sid)
-            return
+            return false
         }
-        this.sendFrame(encodeRouted(sid, type, payload))
+        return this.sendFrame(encodeRouted(sid, type, payload))
     }
 
     // sendFrame 是所有出站帧的唯一出口:累计应用层发送字节,并把发送
@@ -316,6 +455,95 @@ export class Multiplexer implements ChannelWire {
             logger.warn('mux', 'send failed: %s', err)
             return false
         }
+    }
+
+    // ---- 会话级附着与重连 ----
+
+    /** 发 Attach 帧并启动 ack 超时(调用方确保底层 WS 已 OPEN)。 */
+    private sendAttach(att: Attachment): void {
+        const sid = att.channel.sid
+        this.clearAttachmentTimers(att)
+        att.channel._reopen()
+        att.attached = false
+        if (!this.sendRouted(sid, MSG_ATTACH)) return
+        att.attachTimer = setTimeout(() => {
+            att.attachTimer = null
+            this.onAttachTimeout(att)
+        }, ATTACH_TIMEOUT_MS)
+    }
+
+    private onAttachTimeout(att: Attachment): void {
+        const sid = att.channel.sid
+        if (this.attachments.get(sid) !== att) return
+        if (att.suppressAuto) return
+        logger.warn('mux', 'attach timeout (session=%s)', sid)
+        att.attached = false
+        att.channel._deliverClose(SERVER_UNREACHABLE)
+        this.scheduleAttachmentRetry(att)
+    }
+
+    private scheduleAttachmentRetry(att: Attachment): void {
+        const sid = att.channel.sid
+        if (this.attachments.get(sid) !== att || att.suppressAuto) return
+        this.clearRetryTimer(att)
+        att.retryAttempt++
+        const delay = backoffDelay(att.retryAttempt, RECONNECT_BASE_MS, RETRY_MAX_MS)
+        logger.info('mux', 'session retry scheduled (session=%s) attempt #%d in %dms', sid, att.retryAttempt, delay)
+        att.retryTimer = setTimeout(() => {
+            att.retryTimer = null
+            void this.reconnectAttachment(att)
+        }, delay)
+    }
+
+    /**
+     * 单通道重连:第一步永远先探测会话(三态),alive 才重附着;unreachable
+     * 保持"已断开"并退避重试,绝不能判成 gone(否则一次服务重启就把可恢复
+     * 断线变成不可恢复的终态)。
+     */
+    private async reconnectAttachment(att: Attachment): Promise<void> {
+        const sid = att.channel.sid
+        if (this.attachments.get(sid) !== att || att.suppressAuto) return
+        if (!this.connected) {
+            // 整条连接不在:按全局重连流程走(会先探测所有存活会话)。
+            this.clearReconnectTimer()
+            this.reconnectAttempt = 0
+            if (this.ws) this.dropSocket()
+            void this.reconnectAll()
+            return
+        }
+        const resolve = att.handlers.resolve
+        if (resolve) {
+            let res: SessionResolution | undefined
+            try {
+                res = await resolve()
+            } catch (err) {
+                logger.warn('mux', 'session probe failed (session=%s): %s', sid, err)
+                res = { kind: 'unreachable' }
+            }
+            if (this.attachments.get(sid) !== att || att.suppressAuto) return
+            if (res?.kind === 'gone') {
+                this.attachments.delete(sid)
+                this.clearAttachmentTimers(att)
+                att.channel._deliverGone()
+                if (this.reconnectTimer && !this.hasReconnectWork()) this.clearReconnectTimer()
+                return
+            }
+            if (res?.kind === 'unreachable') {
+                logger.warn('mux', 'session probe unreachable, retrying (session=%s)', sid)
+                att.channel._deliverClose(SERVER_UNREACHABLE)
+                this.scheduleAttachmentRetry(att)
+                return
+            }
+        }
+        this.sendAttach(att)
+    }
+
+    private hasReconnectWork(): boolean {
+        if (this.keepAliveEnabled) return true
+        for (const att of this.attachments.values()) {
+            if (!att.suppressAuto) return true
+        }
+        return false
     }
 
     // ---- 心跳与延迟 ----
@@ -391,55 +619,93 @@ export class Multiplexer implements ChannelWire {
         if (this.connected) this.startPingTimer()
     }
 
-    // ---- 重连 ----
+    // ---- 连接级自动重连 ----
 
     private scheduleReconnect(): void {
-        if (this.reconnectTimer) return
-        // 退避:1s 起、翻倍、上限 RETRY_MAX_MS。探测不到服务端时不判死,
-        // 按这个节奏继续试;成功建连后 reconnectAttempt 在 onopen 清零。
-        // 无会话附着时按 1s 起步;有会话时沿用服务端下发的重连秒数。
-        const base = Math.max(1, this.attachments.size > 0 ? this.reconnectSeconds : 1) * 1000
-        const exp = Math.min(this.reconnectAttempt, 5)
-        const delay = Math.min(base * 2 ** exp, RETRY_MAX_MS)
+        if (this.reconnectTimer || !this.hasReconnectWork()) return
         this.reconnectAttempt++
+        const delay = backoffDelay(this.reconnectAttempt, RECONNECT_BASE_MS, RETRY_MAX_MS)
         logger.info('mux', 'reconnect in %dms (attempt %d)', delay, this.reconnectAttempt)
         this.reconnectTimer = setTimeout(() => {
             this.reconnectTimer = null
-            void this.reconnectAttachments()
+            void this.reconnectAll()
         }, delay)
     }
 
-    private async reconnectAttachments(): Promise<void> {
-        // 先逐个确认会话是否还在。只有服务端明确答复"不存在"才判 gone;
-        // 探测本身失败(断网/重启中/5xx)说明会话状态未知,不能判死 —— 否则
-        // 一次服务重启就会把可恢复的断线变成"会话已销毁"的终态。
-        for (const [sid, att] of [...this.attachments]) {
-            if (!att.handlers.resolve) continue
-            const res = await att.handlers.resolve()
-            if (!res) continue
-            if (res.kind === 'unreachable') {
-                logger.warn('mux', 'session probe unreachable, retrying (session=%s)', sid)
-                this.scheduleReconnect()
-                return
-            }
-            if (res.kind === 'gone') {
-                this.attachments.delete(sid)
-                att.channel._deliverGone()
-            }
-        }
-        if (this.attachments.size === 0) {
-            if (this.keepAliveEnabled) {
-                logger.info('mux', 'reconnecting keep-alive connection (no sessions attached)')
-                this.dropSocket()
-                this.open()
-                return
-            }
+    private async reconnectAll(): Promise<void> {
+        if (this.connected || this.reconnectingAll) return
+        if (!this.hasReconnectWork()) {
             logger.warn('mux', 'no live sessions left, stop reconnecting')
             return
         }
-        for (const [, att] of this.attachments) att.channel._reopen()
-        this.dropSocket()
-        this.open()
+        this.reconnectingAll = true
+        try {
+            // 先逐个确认会话是否还在。只有服务端明确答复"不存在"才判 gone;
+            // 探测本身失败(断网/重启中/5xx)说明会话状态未知,不能判死 ——
+            // 否则一次服务重启就会把可恢复的断线变成"会话已销毁"的终态。
+            for (const att of [...this.attachments.values()]) {
+                if (att.suppressAuto) continue
+                const sid = att.channel.sid
+                const resolve = att.handlers.resolve
+                if (!resolve) continue
+                let res: SessionResolution | undefined
+                try {
+                    res = await resolve()
+                } catch (err) {
+                    logger.warn('mux', 'session probe failed (session=%s): %s', sid, err)
+                    res = { kind: 'unreachable' }
+                }
+                if (this.attachments.get(sid) !== att) continue
+                if (res?.kind === 'unreachable') {
+                    logger.warn('mux', 'session probe unreachable, retrying (session=%s)', sid)
+                    this.scheduleReconnect()
+                    return
+                }
+                if (res?.kind === 'gone') {
+                    this.attachments.delete(sid)
+                    this.clearAttachmentTimers(att)
+                    att.channel._deliverGone()
+                }
+            }
+            if (!this.hasReconnectWork()) {
+                logger.warn('mux', 'no live sessions left, stop reconnecting')
+                return
+            }
+            this.dropSocket()
+            this.open()
+        } finally {
+            this.reconnectingAll = false
+        }
+    }
+
+    /** online / 页面回到可见:立即触发退避中的重试并复位计数。 */
+    private wakeRetries(): void {
+        if (typeof document !== 'undefined' && document.hidden) return
+        if (!this.connected) {
+            if (this.reconnectTimer || this.hasReconnectWork()) {
+                this.clearReconnectTimer()
+                this.reconnectAttempt = 0
+                if (this.ws && this.ws.readyState !== WebSocket.OPEN) this.dropSocket()
+                if (this.attachments.size > 0) void this.reconnectAll()
+                else this.open()
+            }
+        }
+        for (const att of [...this.attachments.values()]) {
+            if (!att.retryTimer) continue
+            if (att.suppressAuto) continue
+            this.clearRetryTimer(att)
+            att.retryAttempt = 0
+            void this.reconnectAttachment(att)
+        }
+    }
+
+    private readonly onWindowOnline = () => {
+        this.wakeRetries()
+    }
+
+    private readonly onVisibilityChange = () => {
+        if (typeof document !== 'undefined' && document.hidden) return
+        this.wakeRetries()
     }
 
     /** 摘掉 socket 的回调再关,避免 close 事件又触发一轮重连。 */
@@ -447,16 +713,24 @@ export class Multiplexer implements ChannelWire {
         const ws = this.ws
         if (!ws) return
         this.ws = null
+        this.clearConnectTimer()
         this.stats.clearRtt()
         this.setWsLatency(null)
         ws.onopen = null
         ws.onmessage = null
         ws.onclose = null
+        ws.onerror = null
         try {
             ws.close()
         } catch {
             /* 已关闭的忽略 */
         }
+    }
+
+    private clearConnectTimer(): void {
+        if (!this.connectTimer) return
+        clearTimeout(this.connectTimer)
+        this.connectTimer = null
     }
 
     private clearReconnectTimer(): void {
@@ -465,6 +739,22 @@ export class Multiplexer implements ChannelWire {
         this.reconnectTimer = null
     }
 
+    private clearAttachTimer(att: Attachment): void {
+        if (!att.attachTimer) return
+        clearTimeout(att.attachTimer)
+        att.attachTimer = null
+    }
+
+    private clearRetryTimer(att: Attachment): void {
+        if (!att.retryTimer) return
+        clearTimeout(att.retryTimer)
+        att.retryTimer = null
+    }
+
+    private clearAttachmentTimers(att: Attachment): void {
+        this.clearAttachTimer(att)
+        this.clearRetryTimer(att)
+    }
 }
 
 let global: Multiplexer | null = null

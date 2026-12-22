@@ -69,10 +69,51 @@ async function errorMessage(res: Response, fallback: string): Promise<string> {
     return fallback
 }
 
+// REST 请求默认超时:弱网下请求可能一直占着连接,页面停在 loading / 重连
+// 探测一直挂着,必须给一个上界。图片上传体积可达 20MB,单独给足 2 分钟。
+const DEFAULT_FETCH_TIMEOUT_MS = 10_000
+const DELETE_TIMEOUT_MS = 8_000
+const UPLOAD_TIMEOUT_MS = 120_000
+
+// timedFetch 给 fetch 加超时,并兼容调用方自己的 AbortSignal(例如 status
+// 轮询的 8s 取消)。超时抛普通 Error(name=TimeoutError):probeSession 等
+// 靠"是否是 APIError"区分服务端明确拒绝与网络没问到,超时必须属于后者。
+async function timedFetch(url: string, init?: RequestInit, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS): Promise<Response> {
+    const external = init?.signal ?? undefined
+    const controller = new AbortController()
+    let timedOut = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const onExternalAbort = () => controller.abort()
+    if (external) {
+        if (external.aborted) controller.abort()
+        else external.addEventListener('abort', onExternalAbort, { once: true })
+    }
+    if (timeoutMs > 0) {
+        timer = setTimeout(() => {
+            timedOut = true
+            controller.abort()
+        }, timeoutMs)
+    }
+    try {
+        return await fetch(url, { ...init, signal: controller.signal })
+    } catch (err) {
+        if (timedOut) {
+            const timeoutErr = new Error(`request to ${url} timed out after ${timeoutMs}ms`)
+            timeoutErr.name = 'TimeoutError'
+            logger.warn('api', '%s timed out after %dms', url, timeoutMs)
+            throw timeoutErr
+        }
+        throw err
+    } finally {
+        if (timer) clearTimeout(timer)
+        external?.removeEventListener('abort', onExternalAbort)
+    }
+}
+
 export async function fetchJSON<T>(url: string, init?: RequestInit): Promise<T> {
     const method = init?.method || 'GET'
     logger.debug('api', '%s %s', method, url)
-    const res = await fetch(url, { ...init, headers: authHeaders(init?.headers) })
+    const res = await timedFetch(url, { ...init, headers: authHeaders(init?.headers) })
     if (!res.ok) {
         const message = await errorMessage(res, `request to ${url} failed with status ${res.status}`)
         logger.warn('api', '%s %s -> %d: %s', method, url, res.status, message)
@@ -82,8 +123,8 @@ export async function fetchJSON<T>(url: string, init?: RequestInit): Promise<T> 
 }
 
 // fetchRaw 用于二进制流(下载)或原始 body(上传)。
-async function fetchRaw(url: string, init?: RequestInit): Promise<Response> {
-    const res = await fetch(url, { ...init, headers: authHeaders(init?.headers) })
+async function fetchRaw(url: string, init?: RequestInit, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS): Promise<Response> {
+    const res = await timedFetch(url, { ...init, headers: authHeaders(init?.headers) }, timeoutMs)
     if (!res.ok) {
         const message = await errorMessage(res, `request to ${url} failed with status ${res.status}`)
         throw new APIError(res.status, message)
@@ -135,7 +176,8 @@ export async function createSession(opts: SessionCreateOptions): Promise<StateDe
 
 // checkSessions 批量查询清单中 id 的存活状态(status 轮询):
 // 返回存活的会话,未返回的 id 即服务端已无存活记录。
-export async function checkSessions(ids: string[]): Promise<StateDescription[]> {
+// signal 由 App 轮询传入(8s 超时),避免弱网下一次请求挂死整轮状态刷新。
+export async function checkSessions(ids: string[], signal?: AbortSignal): Promise<StateDescription[]> {
     if (ids.length === 0) return []
     const data = await fetchJSON<{ sessions: Record<string, StateDescription> }>(
         '/api/sessions/status',
@@ -143,6 +185,7 @@ export async function checkSessions(ids: string[]): Promise<StateDescription[]> 
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ ids }),
+            signal,
         },
     )
     return data.sessions ? Object.values(data.sessions) : []
@@ -187,9 +230,9 @@ export async function probeSession(id: string): Promise<SessionProbe> {
 
 export async function destroySession(id: string): Promise<void> {
     try {
-        await fetchRaw(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' })
+        await fetchRaw(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }, DELETE_TIMEOUT_MS)
     } catch {
-        // 会话可能已经不存在
+        // 会话可能已经不存在;超时也静默,避免页签销毁按钮一直挂着
     }
 }
 
@@ -215,11 +258,15 @@ export interface PastedImage {
 }
 
 export async function uploadSessionImage(id: string, image: Blob): Promise<PastedImage> {
-    const res = await fetchRaw(`/api/sessions/${encodeURIComponent(id)}/paste-image`, {
-        method: 'POST',
-        headers: image.type ? { 'Content-Type': image.type } : undefined,
-        body: image,
-    })
+    const res = await fetchRaw(
+        `/api/sessions/${encodeURIComponent(id)}/paste-image`,
+        {
+            method: 'POST',
+            headers: image.type ? { 'Content-Type': image.type } : undefined,
+            body: image,
+        },
+        UPLOAD_TIMEOUT_MS,
+    )
     return res.json() as Promise<PastedImage>
 }
 

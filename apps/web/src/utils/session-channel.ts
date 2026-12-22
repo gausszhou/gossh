@@ -26,6 +26,11 @@ export const MSG_SESSION_EVENT = 0x45 // 'E' S→C 会话事件,payload 1 字节
 // 会话事件状态
 export const EVENT_PREEMPTED = 0x01 // 被其他客户端接管
 export const EVENT_DESTROYED = 0x02 // 会话已销毁
+export const EVENT_EXITED = 0x03 // 会话进程自行退出(非 REST 销毁)
+
+// SERVER_UNREACHABLE:通道探测不到服务端时回给视图的标记(不是可直接展示
+// 的文案)。视图识别它后换成当前语言的提示(见 TerminalPane 的 onDisconnect)。
+export const SERVER_UNREACHABLE = 'server unreachable, retrying'
 
 // 握手完成前上行帧缓存的上限(见 SessionChannel.pending)。
 const PENDING_LIMIT = 64
@@ -174,6 +179,11 @@ export class SessionChannel {
 
     // ---- 以下由 Multiplexer 调用 ----
 
+    /** 同一 sid 重新挂载(组件重建)时替换上层的回调集合。 */
+    _setHandlers(handlers: ChannelHandlers): void {
+        this.handlers = handlers
+    }
+
     _deliverOpen(): void {
         if (this.opened || this.closed) return
         this.opened = true
@@ -219,9 +229,22 @@ export class SessionChannel {
         this.handlers.onClose?.(reason)
     }
 
-    /** 重连后复用:清掉"已关闭"标记,让这条通道继续收帧。 */
+    /** 重连后复用:清掉"已关闭/已附着"标记,让这条通道继续收帧。 */
     _reopen(): void {
         this.closed = false
+        this.opened = false
+    }
+
+    /** 静默摘除(抢占/销毁/AttachFail):不再回调上层,也不参与后续重连。 */
+    _suspend(): void {
+        this.closed = true
+        this.opened = false
+        this.pending = []
+    }
+
+    /** 与 _suspend 同语义(终态释放),单独命名便于读代码。 */
+    _retire(): void {
+        this._suspend()
     }
 
     get isClosed(): boolean {

@@ -1,6 +1,6 @@
 import { logger } from './logger'
 import { getMultiplexer } from './multiplexer'
-import { EVENT_PREEMPTED, EVENT_DESTROYED, type SessionResolution } from './session-channel'
+import { EVENT_PREEMPTED, EVENT_DESTROYED, EVENT_EXITED, type SessionResolution } from './session-channel'
 import { decodeLatencyPayload } from './latency'
 
 // 终端收发层:一个会话一条逻辑通道,通道跑在全局共享的那条 WebSocket 上
@@ -75,7 +75,6 @@ export interface WSWrapper {
 // 返回 { close, reconnect } 供组件在卸载/断开弹窗时调用。
 export function openTerminalWS(term: TermHandle, sessionId: string, hooks: WSHooks = {}): WSWrapper {
     let closed = false
-    let reconnectSeconds = 0
     // xterm 的 onData/onResize 是累加事件:每次 attach 若重新注册,
     // 重连后一次按键会发送多次输入 → 输入输出重复。只注册一次。
     let inputBound = false
@@ -92,8 +91,6 @@ export function openTerminalWS(term: TermHandle, sessionId: string, hooks: WSHoo
     let gateTimer: ReturnType<typeof setTimeout> | null = null
     // 解析完成回调的退订;关闭时清理,防跨连接残留。
     let parsedUnsub: (() => void) | null = null
-    // 被抢占后不再自动重连:两个客户端会来回抢占,弹窗死循环。
-    let preempted = false
 
     const clearTimers = () => {
         if (gateTimer) {
@@ -114,6 +111,12 @@ export function openTerminalWS(term: TermHandle, sessionId: string, hooks: WSHoo
         onOpen: () => {
             logger.info('ws', 'attached session=%s', sessionId)
             hooks.onConnect?.()
+            // 附着(含重连)后补报一次当前尺寸,让 PTY 与会话恢复后的
+            // 前端几何一致(服务端默认尺寸可能不同)。
+            const { columns, rows } = term.info()
+            if (saneSize(columns, rows)) {
+                channel.send(MSG_RESIZE, JSON.stringify({ columns, rows }))
+            }
         },
 
         onFrame: (type, payload) => {
@@ -128,9 +131,9 @@ export function openTerminalWS(term: TermHandle, sessionId: string, hooks: WSHoo
                 case MSG_PREFERENCES:
                     break // xterm 构造参数已配置,无需动态应用
                 case MSG_RECONNECT: {
-                    reconnectSeconds = Number(decoder.decode(payload))
-                    // 重连秒数是连接级属性:交给共享连接统一调度。
-                    mux.setReconnectSeconds(reconnectSeconds)
+                    // 兼容旧服务端的 SetReconnect 帧;弱网 P0 后自动重连不再
+                    // 由 --reconnect 授权,固定按 0.5s 退避重试。
+                    mux.setReconnectSeconds(Number(decoder.decode(payload)) || 0)
                     break
                 }
                 case MSG_HOST_LATENCY: {
@@ -170,8 +173,8 @@ export function openTerminalWS(term: TermHandle, sessionId: string, hooks: WSHoo
         },
 
         onEvent: (status) => {
-            if (status === EVENT_DESTROYED) {
-                logger.warn('ws', 'session destroyed (session=%s)', sessionId)
+            if (status === EVENT_DESTROYED || status === EVENT_EXITED) {
+                logger.warn('ws', 'session ended (status=0x%s session=%s)', status.toString(16), sessionId)
                 clearTimers()
                 inputEnabled = false
                 term.deactivate()
@@ -180,9 +183,9 @@ export function openTerminalWS(term: TermHandle, sessionId: string, hooks: WSHoo
                 return
             }
             if (status === EVENT_PREEMPTED) {
-                // 别的客户端接管了这个会话:告知用户,且不自动重连。
+                // 别的客户端接管了这个会话:告知用户;自动重连由
+                // Multiplexer 抑制,但保留弹窗里的手动"重新连接"入口。
                 logger.warn('ws', 'preempted (session=%s)', sessionId)
-                preempted = true
                 clearTimers()
                 inputEnabled = false
                 term.deactivate()
@@ -207,8 +210,11 @@ export function openTerminalWS(term: TermHandle, sessionId: string, hooks: WSHoo
 
         onFail: (reason) => {
             logger.warn('ws', 'attach rejected (session=%s): %s', sessionId, reason)
+            clearTimers()
+            inputEnabled = false
             term.deactivate()
             hooks.onGone?.()
+            hooks.onHostLatency?.(null)
         },
     })
 
@@ -224,11 +230,6 @@ export function openTerminalWS(term: TermHandle, sessionId: string, hooks: WSHoo
             }
         })
     }
-    // 附着后立即上报一次尺寸,让 PTY 与前端几何一致。
-    const { columns, rows } = term.info()
-    if (saneSize(columns, rows)) {
-        channel.send(MSG_RESIZE, JSON.stringify({ columns, rows }))
-    }
 
     return {
         close() {
@@ -237,15 +238,12 @@ export function openTerminalWS(term: TermHandle, sessionId: string, hooks: WSHoo
             channel.close()
         },
         reconnect() {
-            if (preempted) {
-                // 被抢占后不重连:否则两个客户端互相踢,弹窗来回跳。
-                logger.warn('ws', 'skip reconnect after preemption (session=%s)', sessionId)
-                return
-            }
+            // 手动重连:允许从被抢占抑制态恢复;自动重连由 Multiplexer
+            // 按退避调度,首次手动重连复位计数并立即探测。
             clearTimers()
             term.reset()
             inputEnabled = false
-            mux.reconnectNow()
+            mux.reconnectSession(sessionId)
         },
     }
 }

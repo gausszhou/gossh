@@ -25,6 +25,7 @@
       @tab-title="(ti) => emit('tab-title', ti)"
       @credential-required="(msg) => emit('credential-required', msg)"
       @paste-error="(msg) => emit('paste-error', msg)"
+      @gone="emit('gone')"
     />
   </div>
 </template>
@@ -52,6 +53,7 @@ const emit = defineEmits<{
     (e: 'tab-title', title: string): void
     (e: 'credential-required', message: string): void
     (e: 'paste-error', message: string): void
+    (e: 'gone'): void
 }>()
 
 // 本地服务器没有 SSH 连接,不存在第二段延时。

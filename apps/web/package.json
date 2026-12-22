@@ -6,7 +6,7 @@
         "dev": "vite",
         "build": "vite build",
         "preview": "vite preview",
-        "test": "node test/latency.test.mjs && node test/network.test.mjs"
+        "test": "node test/backoff.test.mjs && node test/latency.test.mjs && node test/network.test.mjs"
     },
     "devDependencies": {
         "@vitejs/plugin-vue": "^5.2.0",
