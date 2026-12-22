@@ -19,6 +19,7 @@ export interface StateDescription {
     spec: ConnectSpec
     exited: boolean
     title?: string // 服务端持久化标题(空 = 未设置)
+    locked?: boolean // 已锁定:豁免服务端空闲淘汰
     created_at: string // RFC3339
 }
 
@@ -96,6 +97,7 @@ export interface AppTab {
     // 存活状态(status 轮询)与 WS 附着状态
     alive?: boolean
     connected?: boolean
+    locked?: boolean // 已锁定:豁免服务端空闲淘汰
     hostLatency?: number // 第二段延时:服务端 ↔ 主机 RTT(ms)
     command?: string
     createdAt: number

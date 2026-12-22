@@ -20,6 +20,9 @@ const messages: Record<Lang, Record<string, string>> = {
         'common.refresh': '刷新',
         // ── 页签栏 ──
         'tab.close': '关闭页签',
+        'tab.lock': '锁定会话(禁止空闲淘汰)',
+        'tab.unlock': '解锁会话(允许空闲淘汰)',
+        'tab.locked': '已锁定,不会被空闲淘汰',
         'tab.settings': '打开设置',
         'tab.wsLatency': '浏览器 ↔ gossh 服务端往返延时(RTT),每 5 秒刷新;点击查看网络详情',
         'tab.wsLatencyUnknown': '浏览器 ↔ gossh 服务端往返延时(RTT) — 尚未测得或探测超时(每 5 秒重试);点击查看网络详情',
@@ -174,6 +177,9 @@ const messages: Record<Lang, Record<string, string>> = {
         'common.refresh': 'Refresh',
         // ── Tab bar ──
         'tab.close': 'Close tab',
+        'tab.lock': 'Lock session (keep alive when idle)',
+        'tab.unlock': 'Unlock session (allow idle cleanup)',
+        'tab.locked': 'Locked: exempt from idle eviction',
         'tab.settings': 'Open settings',
         'tab.wsLatency': 'Browser ↔ gossh server round-trip latency (RTT), refreshed every 5s; click for network details',
         'tab.wsLatencyUnknown': 'Browser ↔ gossh server round-trip latency (RTT) — not measured yet or probe timed out (retrying every 5s); click for network details',

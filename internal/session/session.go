@@ -116,6 +116,9 @@ type Session struct {
 	state       State
 	conn        io.ReadWriter
 	lastTouched time.Time // last attach or detach; idle-timeout reference
+	// locked false 时按空闲超时淘汰;true 时豁免空闲销毁(手动销毁与
+	// 进程退出不受影响)。持久化在 Store,同 id 复活保留锁定状态。
+	locked bool
 	// attachEpoch 是所有权令牌:每次 Attach 递增;被抢占的旧 attach
 	// 只有在自己的 epoch 仍是当前值时才能把状态退回 Idle。
 	attachEpoch uint64
@@ -282,6 +285,32 @@ func (s *Session) Title() string { return s.title }
 // SetTitle updates the display name.
 func (s *Session) SetTitle(title string) { s.title = title }
 
+// Locked reports whether the session is exempt from idle eviction.
+func (s *Session) Locked() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.locked
+}
+
+// SetLocked locks or unlocks the session against idle eviction.
+func (s *Session) SetLocked(locked bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.locked = locked
+}
+
+// metadata returns the durable record view of the session.
+func (s *Session) metadata() Metadata {
+	return Metadata{
+		ID:        s.id,
+		Spec:      s.spec,
+		Title:     s.Title(),
+		Locked:    s.Locked(),
+		State:     s.State().String(),
+		CreatedAt: s.createdAt.Unix(),
+	}
+}
+
 // Command returns the command running in the session.
 func (s *Session) Command() string { return s.term.Command() }
 
@@ -416,6 +445,7 @@ func (s *Session) StateDescription() StateDescription {
 		Spec:      s.spec,
 		Exited:    s.Exited(),
 		Title:     s.title,
+		Locked:    s.Locked(),
 		CreatedAt: s.createdAt.Format(time.RFC3339),
 	}
 }
@@ -427,6 +457,7 @@ type StateDescription struct {
 	Spec      ConnectSpec `json:"spec"`
 	Exited    bool        `json:"exited"`
 	Title     string      `json:"title,omitempty"` // 显示名(空 = 自动编号)
+	Locked    bool        `json:"locked"`          // 已锁定:豁免空闲淘汰
 	CreatedAt string      `json:"created_at"`
 }
 

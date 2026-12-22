@@ -52,6 +52,9 @@ gossh serve
   机器上开一个本地终端——本机 PTY,不经 SSH、无需凭据;只能连接,不可编辑/
   转发/删除(见 [ADR 0008](docs/adr/0008-local-server.md))
 - **断开存活**:浏览器断开或刷新,SSH 会话继续存活,空闲超时(默认 900s)后销毁
+- **会话锁定**:顶部栏可锁定当前页签,豁免空闲淘汰(`--timeout`);手动关闭页签、
+  进程退出与 `--max-session` 名额统计不变。锁定状态随会话记录持久化,同 id
+  复活保留
 - **单二进制交付**:前端经 `go:embed` 内嵌,跨平台编译无需 Node 运行时
 - **桌面形态(Linux + Windows)**:`gossh app` 托盘常驻、开机自启、单实例;自动开浏览器并
   注入令牌;Linux Release 附带免安装的 AppImage,Windows 用默认二进制即可

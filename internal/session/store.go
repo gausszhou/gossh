@@ -14,7 +14,8 @@ import (
 type Metadata struct {
 	ID        string      `json:"id"`
 	Spec      ConnectSpec `json:"spec"`
-	Title     string      `json:"title,omitempty"` // 显示名(可空,前端回退到自动编号)
+	Title     string      `json:"title,omitempty"`  // 显示名(可空,前端回退到自动编号)
+	Locked    bool        `json:"locked,omitempty"` // 已锁定:豁免空闲淘汰(随记录持久化)
 	State     string      `json:"state"`
 	CreatedAt int64       `json:"created_at"` // unix seconds
 	RunCount  int         `json:"run_count"`  // resurrect 次数(首次创建为 0)

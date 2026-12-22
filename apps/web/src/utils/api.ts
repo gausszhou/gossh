@@ -269,6 +269,16 @@ export async function updateSessionTitle(id: string, title: string): Promise<voi
     }
 }
 
+// setSessionLocked 锁定/解锁会话:锁定后服务端空闲淘汰跳过该会话。
+export async function setSessionLocked(id: string, locked: boolean): Promise<boolean> {
+    const res = await fetchJSON<{ locked: boolean }>(`/api/sessions/${encodeURIComponent(id)}/lock`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ locked }),
+    })
+    return res.locked
+}
+
 // uploadSessionImage 把浏览器剪贴板里的图片暂存到会话运行的位置,返回
 // 该位置上的绝对路径。调用方随后把路径粘进终端(opencode 等支持路径粘贴
 // 的 TUI 会把它转成附件)。图片字节不能再走 WS 输入帧:多路复用帧只有

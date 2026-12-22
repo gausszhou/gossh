@@ -84,6 +84,147 @@ func TestListSessionsEmptyIsAnEmptyArray(t *testing.T) {
 	}
 }
 
+func TestSessionLockEndpoint(t *testing.T) {
+	ts, _, _ := newTestServer(t, nil)
+
+	type lockedSession struct {
+		ID     string `json:"id"`
+		Locked bool   `json:"locked"`
+	}
+	decode := func(resp *http.Response) lockedSession {
+		t.Helper()
+		var s lockedSession
+		if err := json.NewDecoder(resp.Body).Decode(&s); err != nil {
+			t.Fatalf("decode session: %s", err)
+		}
+		resp.Body.Close()
+		return s
+	}
+	setLocked := func(id string, locked bool, wantStatus int) lockedSession {
+		t.Helper()
+		body := `{"locked":true}`
+		if !locked {
+			body = `{"locked":false}`
+		}
+		resp := doReq(t, ts, http.MethodPut, "/api/sessions/"+id+"/lock", body)
+		if resp.StatusCode != wantStatus {
+			resp.Body.Close()
+			t.Fatalf("lock=%v status = %d, want %d", locked, resp.StatusCode, wantStatus)
+		}
+		return decode(resp)
+	}
+
+	// 创建响应带 locked=false。
+	resp := doReq(t, ts, http.MethodPost, "/api/sessions", `{"id":"cccccccccccccccc","host_id":"h1"}`)
+	if resp.StatusCode != http.StatusCreated {
+		resp.Body.Close()
+		t.Fatalf("create status = %d, want 201", resp.StatusCode)
+	}
+	created := decode(resp)
+	id := created.ID
+	if id == "" || created.Locked {
+		t.Fatalf("new session id=%q locked=%v, want non-empty id and unlocked", id, created.Locked)
+	}
+
+	// 默认未锁定。
+	resp = doReq(t, ts, http.MethodGet, "/api/sessions/"+id, "")
+	if got := decode(resp); got.Locked {
+		t.Fatal("new session must start unlocked")
+	}
+
+	if got := setLocked(id, true, http.StatusOK); !got.Locked {
+		t.Fatal("lock response should report locked=true")
+	}
+
+	// GET 详情、status 批量查询与 GET 列表都应暴露 locked。
+	resp = doReq(t, ts, http.MethodGet, "/api/sessions/"+id, "")
+	if got := decode(resp); !got.Locked {
+		t.Fatal("GET session should expose locked=true")
+	}
+	if status := postStatus(t, ts, []string{id}); !status.Sessions[id].Locked {
+		t.Fatal("status batch should expose locked=true")
+	}
+	statusCode, list := listSessions(t, ts)
+	if statusCode != http.StatusOK {
+		t.Fatalf("list status = %d, want 200", statusCode)
+	}
+	found := false
+	for _, s := range list.Sessions {
+		if s.ID == id {
+			found = true
+			if !s.Locked {
+				t.Fatal("GET session list should expose locked=true")
+			}
+		}
+	}
+	if !found {
+		t.Fatal("locked session missing from GET /api/sessions")
+	}
+
+	// 幂等创建响应也带 locked=true。
+	resp = doReq(t, ts, http.MethodPost, "/api/sessions", `{"id":"`+id+`","host_id":"h1"}`)
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		t.Fatalf("idempotent create status = %d, want 200", resp.StatusCode)
+	}
+	if got := decode(resp); !got.Locked {
+		t.Fatal("idempotent create response should expose locked=true")
+	}
+
+	// 销毁后历史记录仍可设置锁定；复活响应继承并暴露 locked。
+	resp = doReq(t, ts, http.MethodDelete, "/api/sessions/"+id, "")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete status = %d, want 204", resp.StatusCode)
+	}
+	if got := setLocked(id, false, http.StatusOK); got.Locked {
+		t.Fatal("historical unlock response should report locked=false")
+	}
+	resp = doReq(t, ts, http.MethodPost, "/api/sessions", `{"id":"`+id+`","host_id":"h1"}`)
+	if resp.StatusCode != http.StatusCreated {
+		resp.Body.Close()
+		t.Fatalf("resurrect status = %d, want 201", resp.StatusCode)
+	}
+	if got := decode(resp); got.Locked {
+		t.Fatal("resurrected session should inherit historical unlock")
+	}
+	resp = doReq(t, ts, http.MethodDelete, "/api/sessions/"+id, "")
+	resp.Body.Close()
+	if got := setLocked(id, true, http.StatusOK); !got.Locked {
+		t.Fatal("historical lock response should report locked=true")
+	}
+	resp = doReq(t, ts, http.MethodPost, "/api/sessions", `{"id":"`+id+`","host_id":"h1"}`)
+	if resp.StatusCode != http.StatusCreated {
+		resp.Body.Close()
+		t.Fatalf("resurrect status = %d, want 201", resp.StatusCode)
+	}
+	if got := decode(resp); !got.Locked {
+		t.Fatal("resurrected session should inherit historical lock")
+	}
+
+	// 存活会话解锁。
+	if got := setLocked(id, false, http.StatusOK); got.Locked {
+		t.Fatal("unlock response should report locked=false")
+	}
+	if status := postStatus(t, ts, []string{id}); status.Sessions[id].Locked {
+		t.Fatal("status batch should expose locked=false after unlock")
+	}
+
+	// 非法请求体与缺失字段 → 400;未知 id → 404。
+	for _, body := range []string{`not-json`, `{}`, `{"locked":null}`} {
+		resp = doReq(t, ts, http.MethodPut, "/api/sessions/"+id+"/lock", body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("body %q: status = %d, want 400", body, resp.StatusCode)
+		}
+	}
+	resp = doReq(t, ts, http.MethodPut, "/api/sessions/does-not-exist/lock", `{"locked":true}`)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown session status = %d, want 404", resp.StatusCode)
+	}
+}
+
 func TestListSessionsRequiresToken(t *testing.T) {
 	ts, _, _ := newAgentTestServer(t, true, true)
 

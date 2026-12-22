@@ -248,6 +248,35 @@ func (server *Server) handleUpdateTitle(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]string{"title": req.Title})
 }
 
+// handleUpdateLocked implements PUT /api/sessions/{id}/lock. A locked
+// session is exempt from idle-timeout eviction until unlocked; manual
+// destroy and process exit are unaffected.
+func (server *Server) handleUpdateLocked(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Locked *bool `json:"locked"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if req.Locked == nil {
+		writeError(w, http.StatusBadRequest, "locked is required")
+		return
+	}
+
+	id := r.PathValue("id")
+	if err := server.manager.UpdateLocked(id, *req.Locked); err != nil {
+		if errors.Is(err, session.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "session not found")
+			return
+		}
+		log.Printf("Failed to update session lock %s: %s", id, err)
+		writeError(w, http.StatusInternalServerError, "failed to update session lock")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"locked": *req.Locked})
+}
+
 // handleGetSession implements GET /api/sessions/{id}.
 func (server *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 	sess, err := server.manager.Get(r.PathValue("id"))

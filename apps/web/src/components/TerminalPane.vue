@@ -67,6 +67,8 @@ const emit = defineEmits<{
     (e: 'link-copied', status: 'copied' | 'failed'): void
     // 会话已确定结束(销毁/进程退出/重建失败):上层立即清理清单与页签
     (e: 'gone'): void
+    // 探测/重建返回的权威锁定状态:上层同步页签锁图标
+    (e: 'session-locked', locked: boolean): void
 }>()
 
 // onProgramTitle:程序标题 → 上层(App 更新页签标题 + 清单)
@@ -101,7 +103,10 @@ let wsWrapper: WSWrapper | null = null
 //   unreachable —— 探测本身失败(断网/服务重启中):会话状态未知,退避重试
 const resolveSession = async (): Promise<SessionResolution> => {
     const probe = await probeSession(props.sessionId)
-    if (probe.kind === 'alive') return { kind: 'alive', id: probe.session.id }
+    if (probe.kind === 'alive') {
+        emit('session-locked', probe.session.locked === true)
+        return { kind: 'alive', id: probe.session.id }
+    }
     if (probe.kind === 'unreachable') return { kind: 'unreachable' }
     return rebuildSession()
 }
@@ -116,6 +121,7 @@ async function rebuildSession(): Promise<SessionResolution> {
     try {
         const s = await createSession({ host_id: props.hostId, id: props.sessionId })
         logger.info('attach', 'session rebuilt: %s', s.id)
+        emit('session-locked', s.locked === true)
         return { kind: 'alive', id: s.id }
     } catch (err) {
         if (isCredentialError(err)) {

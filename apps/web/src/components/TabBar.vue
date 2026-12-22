@@ -30,6 +30,9 @@
     >
       <span class="state-dot" :class="stateClass(tab)"></span>
       <span class="tab-title">{{ tab.title }}</span>
+      <span v-if="tab.locked" class="tab-lock" :title="t('tab.locked')">
+        <Lock :size="11" aria-hidden="true" />
+      </span>
       <button class="tab-close" :title="t('tab.close')" @click.stop="emit('close', tab)">
         <X :size="13" />
       </button>
@@ -46,6 +49,17 @@
       >
         {{ wsLatencyText }}
       </button>
+      <button
+        v-if="activeTab"
+        class="icon-btn"
+        :class="{ 'icon-btn-active': activeLocked }"
+        :title="activeLocked ? t('tab.unlock') : t('tab.lock')"
+        :aria-pressed="activeLocked"
+        @click="toggleActiveLock"
+      >
+        <Lock v-if="activeLocked" :size="15" />
+        <LockOpen v-else :size="15" />
+      </button>
       <button class="icon-btn" :title="t('tab.settings')" @click="emit('settings')">
         <Settings :size="15" />
       </button>
@@ -55,7 +69,7 @@
 
 <script setup lang="ts">
 import { computed, ref, onBeforeUnmount } from 'vue'
-import { PanelLeftClose, PanelLeftOpen, Settings, X } from 'lucide-vue-next'
+import { Lock, LockOpen, PanelLeftClose, PanelLeftOpen, Settings, X } from 'lucide-vue-next'
 import { t } from '../utils/i18n'
 import { logger } from '../utils/logger'
 import { formatLatency, latencyClass, latencyTitleKey } from '../utils/latency'
@@ -78,7 +92,18 @@ const emit = defineEmits<{
     // 点击顶部延迟徽标:打开网络信息弹窗(由 App 统一管理)
     (e: 'network'): void
     (e: 'toggle-sidebar'): void
+    // 锁定/解锁当前活动会话(豁免空闲淘汰)
+    (e: 'toggle-lock', tab: AppTab): void
 }>()
+
+// 当前活动页签及其锁定状态(服务端 status 返回的 locked)。
+const activeTab = computed(() => props.tabs.find((tab) => tab.id === props.activeId))
+const activeLocked = computed(() => Boolean(activeTab.value?.locked))
+
+function toggleActiveLock() {
+    const tab = activeTab.value
+    if (tab) emit('toggle-lock', tab)
+}
 
 function stateClass(tab: AppTab): string {
     if (tab.connected) return 'dot-running'
@@ -293,6 +318,13 @@ onBeforeUnmount(() => {
     background: var(--dot-dead);
 }
 
+.tab-lock {
+    display: inline-flex;
+    align-items: center;
+    color: var(--accent);
+    flex: 0 0 auto;
+}
+
 .tab-close {
     display: inline-flex;
     align-items: center;
@@ -372,6 +404,10 @@ onBeforeUnmount(() => {
 .icon-btn:hover {
     background: var(--bg-tab-hover);
     color: var(--fg-bright);
+}
+
+.icon-btn-active {
+    color: var(--accent);
 }
 
 .icon-btn-text {

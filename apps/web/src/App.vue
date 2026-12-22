@@ -58,6 +58,7 @@
         @settings="settingsOpen = true"
         @network="networkOpen = true"
         @toggle-sidebar="sidebarCollapsed = !sidebarCollapsed"
+        @toggle-lock="toggleSessionLock"
       />
 
       <div class="content">
@@ -79,6 +80,7 @@
             @paste-error="(msg) => showToast(t('paste.failed').replace('%s', msg))"
             @link-copied="(status) => showToast(status === 'copied' ? t('link.copied') : t('link.copyFailed'))"
             @gone="onPaneGone(tab)"
+            @session-locked="onTabLocked(tab, $event)"
           />
         </template>
 
@@ -161,7 +163,7 @@ import NetworkInfoModal from './components/NetworkInfoModal.vue'
 import SshView from './components/SshView.vue'
 import {
     listHosts, createSession, checkSessions, destroySession, updateSessionTitle,
-    isCredentialError, getPageTitle, APIError,
+    setSessionLocked, isCredentialError, getPageTitle, APIError,
 } from './utils/api'
 import {
     applyTheme, currentPreference, onSystemThemeChange, systemDarkQueryMatches,
@@ -387,6 +389,7 @@ function addSshTab(s: StateDescription, host: Host, label: string, activate = tr
         hostLabel: label,
         alive: true,
         connected: false,
+        locked: sessionLocked(s),
         createdAt: Date.now(),
     }
     upsertManifest({
@@ -492,7 +495,9 @@ function onCredSubmit(payload: CredentialPayload) {
             if (pending.mode === 'connect') {
                 pending.then(s)
             } else {
-                // 重建成功:重新附着对应 SSH 视图
+                // 重建成功:同步复活后的锁定状态并重新附着对应 SSH 视图
+                lockOps.delete(pending.sessionId)
+                applyAuthoritativeLock(pending.sessionId, sessionLocked(s))
                 const v = viewRefs.value[pending.sessionId] as { reattach?: () => void } | undefined
                 v?.reattach?.()
             }
@@ -561,9 +566,10 @@ let pollTimer: ReturnType<typeof setTimeout> | null = null
 let statusRunning = false
 let statusQueuedManual = false
 let statusAbort: AbortController | null = null
-let statusManualWaiters: Array<() => void> = []
+let statusManualWaiters: Array<(result: Map<string, StateDescription> | null) => void> = []
 let statusFailures = 0
 let lastStatusOkAt = 0
+let lastStatusResult: Map<string, StateDescription> | null = null
 
 function clearPollTimer() {
     if (pollTimer) {
@@ -575,7 +581,7 @@ function clearPollTimer() {
 function resolveStatusWaiters() {
     const waiters = statusManualWaiters
     statusManualWaiters = []
-    for (const resolve of waiters) resolve()
+    for (const resolve of waiters) resolve(lastStatusResult)
 }
 
 // allManifestViewsAttached 判断是否每个清单条目都有已连接的常驻页签。
@@ -615,25 +621,33 @@ function scheduleNextPoll(delay: number) {
     }, delay)
 }
 
-// fetchStatusOnce 执行一轮真正的 status 查询。成功/失败都通过返回值表达,
-// 不向调用方抛异常;失败时保留既有页签与清单,不清理。
-async function fetchStatusOnce(): Promise<boolean> {
+// fetchStatusOnce 执行一轮真正的 status 查询。成功时返回 id → 会话快照,
+// 失败返回 null;不向调用方抛异常,失败时保留既有页签与清单,不清理。
+async function fetchStatusOnce(): Promise<Map<string, StateDescription> | null> {
     const entries = loadManifest()
     const ids = entries.map((e) => e.id)
-    if (ids.length === 0) return true
+    if (ids.length === 0) return new Map()
     const controller = new AbortController()
     statusAbort = controller
     const timer = setTimeout(() => controller.abort(), STATUS_TIMEOUT_MS)
+    const lockSeqAtStart = lockSeq
     try {
         const alive = await checkSessions(ids, controller.signal)
-        if (pollDisposed) return false
+        if (pollDisposed) return null
         const aliveMap = new Map(alive.map((s) => [s.id, s]))
 
-        // 更新页签存活标记 + 清理服务端已死的会话页签
+        // 更新页签存活/锁定标记 + 清理服务端已死的会话页签。
+        // 本地锁定写请求未收敛、或请求期间锁定状态已变化时,不覆盖
+        // 乐观/最新状态;收敛后由写请求结果或下一轮 status 落地。
         const deadIds = new Set<string>()
         for (const tab of tabs.value) {
             if (tab.kind === 'ssh' && tab.sessionId) {
-                tab.alive = aliveMap.has(tab.sessionId)
+                const session = aliveMap.get(tab.sessionId)
+                tab.alive = !!session
+                const lockEpochAt = lockEpoch.get(tab.sessionId) ?? 0
+                if (session && !lockOps.has(tab.sessionId) && lockEpochAt <= lockSeqAtStart) {
+                    tab.locked = sessionLocked(session)
+                }
                 if (!tab.alive) deadIds.add(tab.sessionId)
             }
         }
@@ -646,11 +660,11 @@ async function fetchStatusOnce(): Promise<boolean> {
         // 清单同步(仅剩存活条目)
         const stale = entries.filter((e) => !aliveMap.has(e.id))
         for (const e of stale) removeFromManifest(e.id)
-        return true
+        return aliveMap
     } catch (err) {
         // 服务端不可用/超时:保留现状,退避由调用方排期
         if (!pollDisposed) logger.warn('app', 'status poll failed: %s', err)
-        return false
+        return null
     } finally {
         clearTimeout(timer)
         if (statusAbort === controller) statusAbort = null
@@ -673,9 +687,10 @@ function startStatusCycle() {
         try {
             while (!pollDisposed) {
                 statusQueuedManual = false
-                const ok = await fetchStatusOnce()
+                const result = await fetchStatusOnce()
                 if (pollDisposed) break
-                if (ok) {
+                lastStatusResult = result
+                if (result) {
                     statusFailures = 0
                     lastStatusOkAt = Date.now()
                 } else {
@@ -699,10 +714,11 @@ function startStatusCycle() {
 }
 
 // refreshStatus 从清单 + 服务端 status 拉取最新状态(页签变更后/启动/轮询)。
-// 所有调用都走 single-flight;返回的 Promise 在包含本次请求的结果落地后 resolve。
-function refreshStatus(): Promise<void> {
-    if (pollDisposed) return Promise.resolve()
-    return new Promise<void>((resolve) => {
+// 所有调用都走 single-flight;返回的 Promise 在包含本次请求的结果落地后
+// resolve 为该轮 id → 会话快照(失败为 null)。
+function refreshStatus(): Promise<Map<string, StateDescription> | null> {
+    if (pollDisposed) return Promise.resolve(null)
+    return new Promise<Map<string, StateDescription> | null>((resolve) => {
         statusManualWaiters.push(resolve)
         statusQueuedManual = true
         if (!statusRunning) startStatusCycle()
@@ -755,6 +771,97 @@ function onPaneGone(tab: AppTab) {
     removeFromManifest(id)
     dropTabsBySession(id)
     reschedulePoll()
+}
+
+// ── 会话锁定 ──
+function sessionLocked(session?: { locked?: boolean }): boolean {
+    return session?.locked === true
+}
+
+function applyTabLock(id: string, locked: boolean) {
+    for (const tab of tabs.value) {
+        if (tab.id === id || tab.sessionId === id) tab.locked = locked
+    }
+}
+
+// 每个会话的锁定写请求串行执行:快速连点只保留最新期望值,等当前请求
+// 返回后再发最终值;status 轮询在 op 存在期间不覆盖乐观状态。
+interface LockOp {
+    desired: boolean
+    confirmed: boolean
+    running: boolean
+}
+const lockOps = new Map<string, LockOp>()
+let lockSeq = 0
+const lockEpoch = new Map<string, number>()
+
+function bumpLockEpoch(id: string) {
+    lockSeq++
+    lockEpoch.set(id, lockSeq)
+}
+
+function applyAuthoritativeLock(id: string, locked: boolean) {
+    if (lockOps.has(id)) return
+    bumpLockEpoch(id)
+    applyTabLock(id, locked)
+}
+
+async function syncSessionLock(id: string) {
+    const op = lockOps.get(id)
+    if (!op || op.running) return
+    op.running = true
+    try {
+        for (;;) {
+            const target = op.desired
+            try {
+                const locked = await setSessionLocked(id, target)
+                op.confirmed = locked
+                if (op.desired !== target) continue
+                applyTabLock(id, locked)
+                break
+            } catch (err) {
+                logger.warn('app', 'toggle session lock failed session=%s: %s', id, err)
+                if (op.desired !== target) {
+                    if (op.desired === op.confirmed) {
+                        applyTabLock(id, op.confirmed)
+                        break
+                    }
+                    continue
+                }
+                op.desired = op.confirmed
+                applyTabLock(id, op.confirmed)
+                break
+            }
+        }
+    } finally {
+        op.running = false
+        if (op.desired === op.confirmed) {
+            bumpLockEpoch(id)
+            lockOps.delete(id)
+        }
+    }
+}
+
+// toggleSessionLock 乐观更新本地状态并写服务端;失败回滚到服务端确认值。
+// 锁定只豁免空闲淘汰,不影响手动销毁与进程自然退出。
+function toggleSessionLock(tab: AppTab) {
+    const id = tab.sessionId || tab.id
+    let op = lockOps.get(id)
+    if (!op) {
+        const current = sessionLocked(tab)
+        op = { desired: current, confirmed: current, running: false }
+        lockOps.set(id, op)
+    }
+    const next = !sessionLocked(tab)
+    op.desired = next
+    applyTabLock(id, next)
+    logger.info('app', 'toggle session lock session=%s locked=%s', id, next)
+    void syncSessionLock(id)
+}
+
+// 服务端重建/重连探测带回的权威锁定状态;本地切换未收敛时不覆盖。
+function onTabLocked(tab: AppTab, locked: boolean) {
+    applyAuthoritativeLock(tab.sessionId || tab.id, locked)
 }
 
 // 程序标题(OSC 0/2):更新页签标题 + 清单 + 服务端持久化
@@ -898,7 +1005,7 @@ onMounted(async () => {
         if (entries.length > 0) {
             logger.info('app', 'boot: manifest entries=%d', entries.length)
             // 先轮询一次:清单清掉服务端已死的条目,再据存活条目重建页签
-            await refreshStatus()
+            const status = await refreshStatus()
             if (pollDisposed) return
             const cleaned = loadManifest()
             for (const e of cleaned) {
@@ -914,6 +1021,7 @@ onMounted(async () => {
                         hostLabel: host ? hostLabel(host) : e.hostId,
                         alive: true,
                         connected: false,
+                        locked: sessionLocked(status?.get(e.id)),
                         createdAt: e.createdAt,
                     },
                     false,

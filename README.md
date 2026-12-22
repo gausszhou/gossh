@@ -72,6 +72,10 @@ the process.
   forwarded or deleted (see [ADR 0008](docs/adr/0008-local-server.md))
 - **Detach-surviving sessions**: closing or refreshing the browser does
   not kill the SSH session; it idles out (default 900s) before teardown
+- **Session lock**: lock a tab from the top bar to exempt it from idle
+  eviction (`--timeout`); manual close, process exit and `--max-session`
+  accounting are unchanged. The lock is persisted with the session record
+  and kept when the session is resurrected
 - **One binary**: the frontend is embedded via `go:embed`; cross-compiles
   with no Node runtime required
 - **Desktop mode (Linux + Windows)**: `gossh app` stays resident in the

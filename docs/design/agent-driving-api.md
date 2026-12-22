@@ -101,7 +101,7 @@
 列出服务端注册表里的全部会话，按 `created_at`→`id` 稳定排序，供 CLI 定位会话。
 
 ```json
-{ "sessions": [ { "id": "…", "state": "…", "title": "…", "spec": { … }, "exited": false } ] }
+{ "sessions": [ { "id": "…", "state": "…", "title": "…", "spec": { … }, "exited": false, "locked": false } ] }
 ```
 
 （无会话时是 `{"sessions": []}`，不是 `null`。）
@@ -113,6 +113,11 @@
 记在这里：
 
 - `PUT /api/sessions/{id}/title`，体 `{"title": "…"}`；
+- `PUT /api/sessions/{id}/lock`，体 `{"locked": true|false}`：锁定会话豁免空闲
+  淘汰（手动销毁、进程退出与 `--max-session` 名额统计不变）；存活或历史会话
+  均可设置，返回 `{"locked": …}`，请求体非法或缺少字段 `400`，id 不存在 `404`。
+  `locked` 随会话记录持久化并在同 id 复活时保留，同时出现在会话详情、
+  `POST /api/sessions/status` 批量查询、创建/复活响应与 `GET /api/sessions`；
 - `POST /api/sessions/{id}/resize`，体 `{"width": <列>, "height": <行>}`
   （CLI 的 `--cols` / `--rows` 映射到 width / height）；
 - `POST /api/sessions/{id}/signal`，体 `{"signal": "SIGTERM"}`。这是给会话

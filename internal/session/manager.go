@@ -223,20 +223,18 @@ func (m *Manager) CreateWithID(id string, spec ConnectSpec, termOpts ...terminal
 		mirror = m.mirrorF(term)
 	}
 	s := New(id, term, WithScreenMirror(mirror), withAnswerQueries(m.answerQueries), withSpec(spec))
+	if recorded {
+		s.SetLocked(record.Locked)
+	}
 	m.sessions[s.ID()] = s
 
-	meta := Metadata{
-		ID:    s.ID(),
-		Spec:  spec,
-		State: s.State().String(),
-	}
+	meta := s.metadata()
 	if recorded {
-		// 复活:保留原记录的创建时间与标题,运行次数 +1
+		// 复活:保留原记录的创建时间、标题与锁定状态,运行次数 +1
 		meta.CreatedAt = record.CreatedAt
 		meta.Title = record.Title
+		meta.Locked = record.Locked
 		meta.RunCount = record.RunCount + 1
-	} else {
-		meta.CreatedAt = s.CreatedAt().Unix()
 	}
 	_ = m.store.Record(meta)
 
@@ -351,6 +349,33 @@ func (m *Manager) UpdateTitle(id, title string) error {
 	return ErrNotFound
 }
 
+// UpdateLocked locks or unlocks a session (alive or historical) against idle
+// eviction. The flag is persisted in the store so resurrection keeps it.
+// The store write happens before the in-memory mutation so a persistence
+// failure leaves both sides unchanged; if an alive session is missing its
+// record, one is synthesized from the session so the change still persists.
+func (m *Manager) UpdateLocked(id string, locked bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	s, alive := m.sessions[id]
+	meta, recorded := m.store.Get(id)
+	if !alive && !recorded {
+		return ErrNotFound
+	}
+	if !recorded {
+		meta = s.metadata()
+	}
+	meta.Locked = locked
+	if err := m.store.Record(meta); err != nil {
+		return err
+	}
+	if alive {
+		s.SetLocked(locked)
+	}
+	return nil
+}
+
 // Start runs the maintenance loop (expiry sweep) until ctx is canceled.
 func (m *Manager) Start(ctx context.Context) {
 	go func() {
@@ -379,7 +404,7 @@ func (m *Manager) DestroyExpired() {
 		case s.State() == StateDestroyed, s.Exited():
 			delete(m.sessions, id)
 
-		case m.idleTimeout > 0 && s.State() == StateIdle &&
+		case m.idleTimeout > 0 && s.State() == StateIdle && !s.Locked() &&
 			time.Since(s.LastTouched()) >= m.idleTimeout:
 			s.Destroy()
 			delete(m.sessions, id)
