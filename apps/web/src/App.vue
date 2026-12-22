@@ -214,11 +214,35 @@ function onPageTitleSaved(title: string) {
 
 // ── 主机清单 ──
 const hosts = ref<Host[]>([])
-const sideCollapsed = ref(false)
+
+// ── 侧栏折叠(展开/收起,localStorage 持久化) ──
+const SIDEBAR_COLLAPSED_KEY = 'gossh.sidebarCollapsed'
+
+function loadSidebarCollapsed(): boolean {
+    try {
+        return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1'
+    } catch {
+        // localStorage 不可用时默认展开
+        return false
+    }
+}
+
+const sideCollapsed = ref(loadSidebarCollapsed())
 const sidebarCollapsed = computed({
     get: () => sideCollapsed.value,
-    set: (v: boolean) => (sideCollapsed.value = v),
+    set: (v: boolean) => {
+        sideCollapsed.value = v
+        saveSidebarCollapsed()
+    },
 })
+
+function saveSidebarCollapsed() {
+    try {
+        localStorage.setItem(SIDEBAR_COLLAPSED_KEY, sideCollapsed.value ? '1' : '0')
+    } catch {
+        // 忽略持久化失败
+    }
+}
 
 // ── 侧栏宽度(可拖拽调整,localStorage 持久化) ──
 const SIDEBAR_KEY = 'gossh.sidebarWidth'
