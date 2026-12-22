@@ -395,7 +395,7 @@ PNPM_OK=false
 if [ -n "$PNPM" ]; then
     # 注意:--config.* 必须放在 pnpm 自己的参数位,不能跟在 build 之后
     # (否则会被透传给 vite build,变成它的位置参数而报错)
-    if run_in_repo "$PNPM" --config.confirmModulesPurge=false --filter gotty-frontend build; then
+    if run_in_repo "$PNPM" --config.confirmModulesPurge=false --filter gossh-frontend build; then
         if [ -f "$DIST_MAIN" ]; then
             PNPM_OK=true
         fi

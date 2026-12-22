@@ -45,8 +45,8 @@ make test       # go vet + gofmt + go test + 前端 Node 单测
 make release    # 五平台二进制 + tar.gz + sha256sums.txt
 
 # 前端
-pnpm --filter gotty-frontend build
-pnpm --filter gotty-frontend exec vue-tsc --noEmit
+pnpm --filter gossh-frontend build
+pnpm --filter gossh-frontend exec vue-tsc --noEmit
 
 # Windows 交叉编译冒烟（CI 会跑）
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o /dev/null .
@@ -66,7 +66,7 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o /dev/null .
 ### 协议与前端
 
 - 浏览器只开**一条共享 WebSocket**（`apps/web/src/utils/multiplexer.ts`），帧头为 `16B session_id + 1B type + 2B len + payload`；`session_id` 全 0 表示连接级。每个会话对应一个逻辑 `SessionChannel`（`session-channel.ts`）。
-- 服务端 `internal/terminal/protocol.go` 与浏览器 `apps/web/src/utils/session-channel.ts` 是同一协议的两端，必须同步改；有跨语言夹具测试（`internal/api/ws_multiplex_test.go` 的 `TestGoDecodesWhatTheBrowserEncodes` 等）与浏览器解码单测（`apps/web/test/latency.test.mjs`，经 `pnpm --filter gotty-frontend test` 运行），新增/修改帧类型必须补两端测试。
+- 服务端 `internal/terminal/protocol.go` 与浏览器 `apps/web/src/utils/session-channel.ts` 是同一协议的两端，必须同步改；有跨语言夹具测试（`internal/api/ws_multiplex_test.go` 的 `TestGoDecodesWhatTheBrowserEncodes` 等）与浏览器解码单测（`apps/web/test/latency.test.mjs`，经 `pnpm --filter gossh-frontend test` 运行），新增/修改帧类型必须补两端测试。
 - 连接级 `'2'` 两个方向共用同一字节：浏览器发 Ping，服务端回 Pong；浏览器收到连接级 `'2'` 只能当 Pong，**绝不回包**（否则两边互相回 Pong 形成无限反射）。
 - 旧单会话路径 `/ws?session_id=` 是有意保留的过渡兼容路径（见 `ws-multiplex.md` §9）；除非任务明确要求，不要删除。
 - 终端初始化顺序、`SetReplayDone` 与上行输入门控（`apps/web/src/utils/ws.ts`）、输出重放（`internal/session/session.go`）互相耦合；改输入/输出/重放路径先读对应注释与测试，别提前打开上行输入。

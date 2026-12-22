@@ -65,7 +65,7 @@ install:
 
 # Build frontend: Vite + Vue 3 + xterm.js v5 + WebGL (apps/web)
 frontend:
-	pnpm --filter gotty-frontend build
+	pnpm --filter gossh-frontend build
 
 # docs site removed (VitePress): 文档以 Markdown 形式留在 README 与 docs/,
 # 不再有站点构建 target
@@ -82,7 +82,7 @@ static: frontend
 # nocgo 桩与所有单测均不依赖 cgo,发布构建(AppImage)走独立 cgo 步骤。
 test: vet fmt
 	CGO_ENABLED=0 go test ./...
-	pnpm --filter gotty-frontend test
+	pnpm --filter gossh-frontend test
 
 # 浏览器引擎端到端测试(需本机有 Chrome/Chromium;CI 不跑,见 ci.yml)
 # test-browser removed (browser e2e trimmed)

@@ -266,7 +266,7 @@ try {
     # 注意:--config.* 必须放在 pnpm 自己的参数位,不能跟在 build 之后(否则会被
     # 透传给 vite build,变成它的位置参数而报错)
     Invoke-Tool -File $pnpm -WorkDir $RepoRoot -What "pnpm build" -Arguments @(
-        "--config.confirmModulesPurge=false", "--filter", "gotty-frontend", "build"
+        "--config.confirmModulesPurge=false", "--filter", "gossh-frontend", "build"
     ) | Out-Null
     $pnpmOk = Test-Path $distMain
 } catch {
