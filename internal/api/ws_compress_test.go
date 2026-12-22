@@ -11,9 +11,8 @@ import (
 	"github.com/gausszhou/gossh/internal/terminal"
 )
 
-// TestWebSocketCompressionNegotiation verifies the RFC 7692 option: with
-// WSCompress enabled the server accepts permessage-deflate, and with it
-// disabled the extension header is absent even when the client offers it.
+// TestWebSocketCompressionNegotiation 验证 RFC 7692 开关:开启时服务端
+// 接受 permessage-deflate,关闭时即使客户端主动提供扩展也不回该扩展头。
 func TestWebSocketCompressionNegotiation(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -49,10 +48,8 @@ func TestWebSocketCompressionNegotiation(t *testing.T) {
 	}
 }
 
-// TestWebSocketCompressionCarriesTerminalTraffic exercises a negotiated
-// connection end to end: attach handshake, input uplink and output downlink
-// all work with permessage-deflate active (compression is transparent above
-// the route-frame layer).
+// TestWebSocketCompressionCarriesTerminalTraffic 在协商压缩的连接上端到端
+// 验证附着握手、输入上行与输出下行(压缩对路由帧层透明)。
 func TestWebSocketCompressionCarriesTerminalTraffic(t *testing.T) {
 	ts, _, sink := newTestServer(t, func(o *Options) {
 		o.WSCompress = true

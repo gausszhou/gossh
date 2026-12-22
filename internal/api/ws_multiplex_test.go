@@ -384,10 +384,9 @@ func TestMultiplexedPreemptionNotifiesTheLoser(t *testing.T) {
 	}
 }
 
-// TestMultiplexedNaturalExitSendsExitedEvent: when the session process exits
-// on its own (not via REST DELETE or preemption), the already-open WS channel
-// receives an 'E' EventExited frame so the page can drop the tab immediately
-// instead of waiting for the next status poll.
+// TestMultiplexedNaturalExitSendsExitedEvent:进程自行退出(非 REST DELETE /
+// 抢占)时,已打开的 WS 通道收到 'E' EventExited,页面可立即清理页签,
+// 不必等待下一次 status 轮询。
 func TestMultiplexedNaturalExitSendsExitedEvent(t *testing.T) {
 	ts, _, sink := newTestServer(t, nil)
 	id := createSession(t, ts, `{"host_id":"h1"}`)["id"].(string)

@@ -195,10 +195,9 @@ const (
 	EventPreempted = 0x01
 	// EventDestroyed means the session was destroyed on the server.
 	EventDestroyed = 0x02
-	// EventExited means the session process exited on its own (not via
-	// REST DELETE / preemption). The channel is terminal, so the client
-	// removes the tab/view immediately instead of waiting for the next
-	// status poll (which may be slowed down while every view is attached).
+	// EventExited 表示会话进程自行退出(非 REST DELETE 或抢占)。通道进入
+	// 终态,客户端立即移除页签/视图,无需等待下一次 status 轮询(全部视图
+	// 已附着时该轮询会被拉长)。
 	EventExited = 0x03
 )
 

@@ -52,11 +52,10 @@ type Options struct {
 	Width    int    `json:"width" flagName:"width" flagDescribe:"Static width of the screen, 0(default) means dynamically resize" default:"0"`
 	Height   int    `json:"height" flagName:"height" flagDescribe:"Static height of the screen, 0(default) means dynamically resize" default:"0"`
 	WSOrigin string `json:"ws_origin" flagName:"ws-origin" flagDescribe:"A regular expression that matches origin URLs to be accepted by WebSocket" default:""`
-	// WSCompress enables RFC 7692 permessage-deflate on browser WebSockets
-	// (multiplexer + legacy single-session path). Terminal output is ANSI
-	// text and compresses well on slow links; context takeover fits repeated
-	// TUI redraws. Browsers that do not offer the extension simply stay
-	// uncompressed; disable with --ws-compress=false to save server CPU.
+	// WSCompress 控制浏览器 WebSocket 的 RFC 7692 permessage-deflate 压缩
+	// (多路复用与旧单会话路径共用)。终端输出是 ANSI 文本,弱网下压缩收益
+	// 明显;context takeover 适合 TUI 重复整屏重绘。不支持该扩展的浏览器
+	// 自动保持明文,也可用 --ws-compress=false 关闭以省服务端 CPU。
 	WSCompress bool   `json:"ws_compress" flagName:"ws-compress" flagDescribe:"Enable WebSocket permessage-deflate compression for terminal traffic" default:"true"`
 	Term       string `json:"term" flagName:"term" flagDescribe:"Terminal name to use on the browser (xterm)" default:"xterm-256color"`
 
