@@ -86,6 +86,15 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o /dev/null .
 - 平台差异写在带 build tag 后缀的文件里（`*_windows.go` / `*_unix.go` 等），并保持 Windows 交叉编译通过（CI 有专门步骤）。
 - `~/.gossh` 下已有数据（`hosts.json`、`known_hosts`、`sessions.json`、`title.json`、`config.json`）要保持向后兼容；新增字段要让旧数据以零值正常工作。
 
+## 提交规范
+
+采用约定式提交：`<type>(<scope>): <描述>`。
+
+- `type` 用英文小写：`feat` / `fix` / `docs` / `test` / `refactor` / `perf` / `build` / `ci` / `chore`。
+- `scope` 可选，用英文小写标识模块（如 `web`、`api`、`cli`、`session`）。
+- 描述部分优先使用中文（例如 `feat(web): 侧栏折叠状态持久化`）；已有英文提交可保持原样，不要求回改历史。
+- 正文（可选）用中文分条说明动机与影响。
+
 ## 编码与工作方式
 
 - Go 代码必须 gofmt；注释与领域文档多为中文，保持同风格。新行为要有测试：Go 单测与实现同包，HTTP/WS 集成测试用 `httptest` + `coder/websocket`（参考 `internal/api/ws_multiplex_test.go`）。
