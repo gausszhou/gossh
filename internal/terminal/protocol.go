@@ -195,6 +195,11 @@ const (
 	EventPreempted = 0x01
 	// EventDestroyed means the session was destroyed on the server.
 	EventDestroyed = 0x02
+	// EventExited means the session process exited on its own (not via
+	// REST DELETE / preemption). The channel is terminal, so the client
+	// removes the tab/view immediately instead of waiting for the next
+	// status poll (which may be slowed down while every view is attached).
+	EventExited = 0x03
 )
 
 // connLevelID is the all-zero session id: it marks a frame as belonging to

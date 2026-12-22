@@ -384,6 +384,33 @@ func TestMultiplexedPreemptionNotifiesTheLoser(t *testing.T) {
 	}
 }
 
+// TestMultiplexedNaturalExitSendsExitedEvent: when the session process exits
+// on its own (not via REST DELETE or preemption), the already-open WS channel
+// receives an 'E' EventExited frame so the page can drop the tab immediately
+// instead of waiting for the next status poll.
+func TestMultiplexedNaturalExitSendsExitedEvent(t *testing.T) {
+	ts, _, sink := newTestServer(t, nil)
+	id := createSession(t, ts, `{"host_id":"h1"}`)["id"].(string)
+
+	conn := dialMultiplexed(t, ts)
+	attachAndWait(t, conn, id)
+
+	term := sink.byIndex(0)
+	if term == nil {
+		t.Fatal("expected a stub terminal")
+	}
+	if err := term.Close(); err != nil {
+		t.Fatalf("close terminal: %s", err)
+	}
+
+	f := readRoutedUntil(t, conn, func(f terminal.RoutedFrame) bool {
+		return f.SessionID == id && f.Type == terminal.SessionEvent
+	}, "exit event on natural process exit")
+	if len(f.Payload) != 1 || f.Payload[0] != terminal.EventExited {
+		t.Fatalf("event status = %v, want [%d] (EventExited)", f.Payload, terminal.EventExited)
+	}
+}
+
 func TestMultiplexedCloseReturnsEverySessionToIdle(t *testing.T) {
 	ts, mgr, _ := newTestServer(t, nil)
 	idA := createSession(t, ts, `{"host_id":"h1"}`)["id"].(string)

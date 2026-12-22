@@ -277,6 +277,12 @@ func (rt *wsRouter) attach(vc *virtualConn) {
 		log.Printf("Session %s destroyed while attached to %s", sid, rt.r.RemoteAddr)
 	case terminal.ErrTerminalClosed:
 		log.Printf("Terminal closed for session %s (%s)", sid, rt.r.RemoteAddr)
+		// 进程自行退出时桥接返回 ErrTerminalClosed,但 WS 本身还开着。
+		// 显式发 'E' EventExited,让页签立即摘除,不依赖下一次 status 轮询。
+		// 销毁路径已经由 Destroy()/Close(EventDestroyed) 通知过,不重复发。
+		if sess.State() != session.StateDestroyed && sess.Exited() {
+			_ = rt.writeRouted(sid, terminal.SessionEvent, []byte{terminal.EventExited})
+		}
 	default:
 		log.Printf("Attach to session %s from %s ended: %s", sid, rt.r.RemoteAddr, attachErr)
 	}
