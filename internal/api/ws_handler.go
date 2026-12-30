@@ -38,9 +38,18 @@ func signalByName(name string) (syscall.Signal, bool) {
 //
 // Access control (token + ws-origin) is the same gate either way; it runs in
 // the mux before this handler, so the protocol itself carries no credentials.
+// checkWSOrigin 在 WebSocket 握手前校验 --ws-origin 正则(未配置时放行)。
+// 终端 WebSocket 与屏幕分享信令共用这道门。
+func (server *Server) checkWSOrigin(w http.ResponseWriter, r *http.Request) bool {
+	if server.wsOriginMatcher == nil || server.wsOriginMatcher.MatchString(r.Header.Get("Origin")) {
+		return true
+	}
+	http.Error(w, "origin not allowed", http.StatusForbidden)
+	return false
+}
+
 func (server *Server) handleWS(w http.ResponseWriter, r *http.Request) {
-	if server.wsOriginMatcher != nil && !server.wsOriginMatcher.MatchString(r.Header.Get("Origin")) {
-		http.Error(w, "origin not allowed", http.StatusForbidden)
+	if !server.checkWSOrigin(w, r) {
 		return
 	}
 

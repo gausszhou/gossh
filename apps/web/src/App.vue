@@ -59,6 +59,7 @@
         @network="networkOpen = true"
         @toggle-sidebar="sidebarCollapsed = !sidebarCollapsed"
         @toggle-lock="toggleSessionLock"
+        @share="shareOpen = true"
       />
 
       <div class="content">
@@ -140,6 +141,9 @@
     <!-- 网络信息弹窗:点击顶部延迟徽标打开(延迟/抖动/上下行速度/流量) -->
     <NetworkInfoModal v-if="networkOpen" @close="networkOpen = false" />
 
+    <!-- 屏幕分享(WebRTC):把当前标签页的画面发给一个观看者 -->
+    <ShareModal v-if="shareOpen" @close="shareOpen = false" />
+
     <!-- 主机级端口转发管理(持久定义,连上即生效) -->
     <HostForwardsModal
       v-if="hostForwardsHost"
@@ -160,6 +164,7 @@ import CredentialsModal from './components/CredentialsModal.vue'
 import HostForwardsModal from './components/HostForwardsModal.vue'
 import SettingsDrawer from './components/SettingsDrawer.vue'
 import NetworkInfoModal from './components/NetworkInfoModal.vue'
+import ShareModal from './components/ShareModal.vue'
 import SshView from './components/SshView.vue'
 import {
     listHosts, createSession, checkSessions, destroySession, updateSessionTitle,
@@ -192,6 +197,8 @@ const theme = computed<Theme>(() =>
 const settingsOpen = ref(false)
 // 网络信息弹窗可见性(点击顶部延迟徽标打开,数据来自连接级统计)
 const networkOpen = ref(false)
+// 屏幕分享弹窗可见性(顶部工具栏的分享按钮打开)
+const shareOpen = ref(false)
 // 系统配色偏好监听(挂载时建立,卸载时拆除)
 let unsubscribeSystemTheme: (() => void) | null = null
 

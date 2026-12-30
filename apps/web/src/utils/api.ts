@@ -424,3 +424,24 @@ export async function setPageTitle(title: string): Promise<string> {
     })
     return data.title || ''
 }
+
+// ── 屏幕分享(信令,见 internal/api/share.go) ──
+
+export interface ShareCreated {
+    // 发布方用内部 id 打开信令连接、取消分享
+    id: string
+    // 给观看者的一次性分享码(单次有效,过期作废)
+    code: string
+    // 分享码的等待截止时间(RFC3339)
+    expires_at: string
+}
+
+// createShare 新建一次分享。发布方需要访问令牌(本模块的请求都会带上)。
+export async function createShare(): Promise<ShareCreated> {
+    return fetchJSON<ShareCreated>('/api/shares', { method: 'POST' })
+}
+
+// deleteShare 取消一次分享:观看方的信令连接随之关闭。
+export async function deleteShare(id: string): Promise<void> {
+    await fetchRaw(`/api/shares/${encodeURIComponent(id)}`, { method: 'DELETE' })
+}

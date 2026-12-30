@@ -54,6 +54,11 @@ type Server struct {
 	// forwardHosts 管理主机级转发的独立连接与运行时(ADR-0007)
 	forwardHosts *ForwardHostManager
 
+	// shares 是进行中的屏幕分享(信令中继,见 share.go)。shareTTL 覆盖
+	// 分享码的等待有效期,只有测试会调短它。
+	shares   *shareRegistry
+	shareTTL time.Duration
+
 	activeConns sync.Map // *websocket.Conn -> struct{}
 	wsWG        sync.WaitGroup
 
@@ -105,6 +110,7 @@ func New(manager *session.Manager, options *Options, inventory *host.Inventory, 
 		titleStore:      NewTitleStore(options.TitleFile),
 		wsOriginMatcher: originMatcher,
 		forwards:        NewForwardRegistry(),
+		shares:          newShareRegistry(),
 	}
 	// 主机级转发管理器:转发挂在主机专属转发连接上,不随会话生灭(ADR-0007)
 	server.forwardHosts = NewForwardHostManager(
@@ -431,6 +437,11 @@ func (server *Server) setupHandlers() http.Handler {
 	apiMux.HandleFunc("GET /api/title", server.handleGetTitle)
 	apiMux.HandleFunc("PUT /api/title", server.handlePutTitle)
 
+	// 屏幕分享(信令中继,见 share.go):创建/取消分享走访问令牌,
+	// 观看方的信令只认一次性分享码。
+	apiMux.HandleFunc("POST /api/shares", server.handleCreateShare)
+	apiMux.HandleFunc("DELETE /api/shares/{id}", server.handleDeleteShare)
+
 	requireToken := server.requireToken
 
 	var siteHandler http.Handler = apiMux
@@ -443,6 +454,11 @@ func (server *Server) setupHandlers() http.Handler {
 	mux.Handle("GET /{$}", server.wrapLogger(http.HandlerFunc(server.handleIndex)))
 	mux.Handle("GET /main.js", http.StripPrefix("/", staticFileHandler))
 	mux.Handle("GET /favicon.png", http.StripPrefix("/", staticFileHandler))
+	// 分享观看页:与主页面同一份前端产物,由 main.js 按路径挂载观看组件。
+	mux.Handle("GET /share", server.wrapLogger(http.HandlerFunc(server.handleSharePage)))
+	// 分享信令:发布方要求访问令牌,观看方只凭一次性分享码。
+	mux.Handle("GET /share/publish", server.wrapLogger(requireToken(http.HandlerFunc(server.handleSharePublish))))
+	mux.Handle("GET /share/watch", server.wrapLogger(http.HandlerFunc(server.handleShareWatch)))
 	// /api/* 与 /ws 全量要求令牌
 	mux.Handle("/api/", siteHandler)
 	mux.Handle("GET /ws", server.wrapLogger(requireToken(http.HandlerFunc(server.handleWS))))

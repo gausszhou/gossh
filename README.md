@@ -43,6 +43,17 @@ the process.
 - **Terminal links**: left-click opens http(s) links with
   `noopener,noreferrer` (no Referer leaked); right-click on a link copies
   its URL, while normal terminal areas keep the browser context menu
+- **Screen share (WebRTC)**: the share button in the top bar streams the
+  current tab's picture to one viewer. The publisher needs the access token;
+  the viewer opens a one-time link (`/share#code=…`) with no token and sees a
+  read-only `<video>`. Media is peer-to-peer (host candidates only — no
+  STUN/TURN, so it works on the same machine or LAN, not across NAT); the
+  gossh server only relays SDP/ICE. The code is single-use, expires after
+  5 minutes if nobody joins, and can be cancelled at any time. Viewers need
+  to reach the gossh port: with the default `127.0.0.1` binding that means
+  the same machine, or your own reverse proxy / bind address for LAN.
+  The publisher also needs a secure context for `getDisplayMedia`
+  (`localhost` counts; over LAN use HTTPS or a reverse proxy)
 - **Credentials**: private key paths, ssh-agent, or passwords; passwords
   and key passphrases are stored encrypted in the system keyring
   (Linux Secret Service / macOS Keychain / Windows Credential Manager),
@@ -288,8 +299,14 @@ HTTP contract the CLI wraps.
   in plain text; nothing is persisted when the keyring is unavailable
 - TOFU host-key verification applies to every hop, including jump
   hosts; a fingerprint mismatch refuses the connection
-- Data never leaves the local process; if you expose the server to the
-  network, terminate TLS via a reverse proxy and use `--ws-origin`
+- Data never leaves the local process, except a screen share you start
+  yourself (the video goes peer-to-peer to the viewer; the server relays
+  only SDP/ICE). A viewer joins with a one-time share code — single use,
+  expired after 5 minutes — needs no access token, and gets a read-only
+  view that calls no `/api` endpoint. The code lives in the URL fragment,
+  so it is never sent to the server and never logged. If you expose the
+  server to the network, terminate TLS via a reverse proxy and use
+  `--ws-origin`
 - The built-in local server runs commands on the machine hosting gossh:
   anyone holding the access token can execute anything as that user. Keep
   the loopback default; the local shell defaults to Git Bash on Windows

@@ -33,6 +33,14 @@ gossh serve
   (关闭用 `--ws-compress=false`)
 - **终端链接**:左键以 `noopener,noreferrer` 打开 http(s) 链接(不泄露 Referer);
   链接上右键直接复制 URL,普通终端区域保留浏览器原生右键菜单
+- **屏幕分享(WebRTC)**:顶部工具栏的分享按钮把当前标签页的画面发给一位
+  观看者。发布方需要访问令牌;观看者打开一次性链接(`/share#code=…`),
+  无需令牌,只看到一路只读 `<video>`。媒体走 P2P 直连(只有主机候选,
+  不配 STUN/TURN,同机与局域网可用,跨 NAT 不可用),gossh 服务端只中继
+  SDP/ICE。分享码单次有效,无人加入时 5 分钟过期,可随时取消。观看者需要
+  能连到 gossh 端口:默认只监听 `127.0.0.1`,即同机观看;局域网观看请自行
+  绑定地址或加反代。发布方的 `getDisplayMedia` 还需要安全上下文
+  (`localhost` 算安全上下文;局域网访问请用 HTTPS 或反代)
 - **凭据**:私钥文件路径引用、ssh-agent、密码;密码与密钥口令经系统 keyring
   (Linux Secret Service / macOS Keychain / Windows Credential Manager)加密保存,
   无 keyring 守护进程时自动回退为内存保存
@@ -239,7 +247,11 @@ CLI 背后封装的 HTTP 契约见
   `?token=`),常量时间比较;见 [ADR 0005](docs/adr/0005-access-token-posture.md)
 - 密码/口令只进系统 keyring,永不落盘明文;keyring 不可用时不持久化
 - 主机密钥 TOFU 校验;指纹不匹配拒绝连接
-- 数据不离开本机进程;暴露到网络请自行加 TLS 反代并配合 `--ws-origin`
+- 数据默认不离开本机进程;你自己发起的屏幕分享除外(视频经 P2P 直发观看者,
+  服务端只中继 SDP/ICE)。观看方凭一次性分享码(单次有效、5 分钟过期)接入,
+  不需要访问令牌,只能看到只读画面且观看页不调用任何 `/api` 接口;分享码在
+  URL 片段里,不随请求发出,也不进访问日志。暴露到网络请自行加 TLS 反代并
+  配合 `--ws-origin`
 - 内置的本地服务器会在运行 gossh 的机器上执行命令:持有访问令牌者即可用该
   用户身份执行任意命令。保持只监听回环的默认值;本地 shell 默认 Windows 上
   优先 Git Bash(其次 PowerShell),Unix 取 `$SHELL`,可用 `GOSSH_LOCAL_SHELL`

@@ -65,12 +65,12 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -o /dev/null .
 
 ### 协议与前端
 
-- 浏览器只开**一条共享 WebSocket**（`apps/web/src/utils/multiplexer.ts`），帧头为 `16B session_id + 1B type + 2B len + payload`；`session_id` 全 0 表示连接级。每个会话对应一个逻辑 `SessionChannel`（`session-channel.ts`）。
+- 浏览器只开**一条共享 WebSocket**（`apps/web/src/utils/multiplexer.ts`），帧头为 `16B session_id + 1B type + 2B len + payload`；`session_id` 全 0 表示连接级。每个会话对应一个逻辑 `SessionChannel`（`session-channel.ts`）。唯一例外是屏幕分享信令 `/share/publish` 与 `/share/watch`（见 ADR-0009）：观看页没有访问令牌、无法复用 `/ws`，这两条窄通道只中继 SDP/ICE，不得再新增其它 WebSocket。
 - 服务端 `internal/terminal/protocol.go` 与浏览器 `apps/web/src/utils/session-channel.ts` 是同一协议的两端，必须同步改；有跨语言夹具测试（`internal/api/ws_multiplex_test.go` 的 `TestGoDecodesWhatTheBrowserEncodes` 等）与浏览器解码单测（`apps/web/test/latency.test.mjs`，经 `pnpm --filter gossh-frontend test` 运行），新增/修改帧类型必须补两端测试。
 - 连接级 `'2'` 两个方向共用同一字节：浏览器发 Ping，服务端回 Pong；浏览器收到连接级 `'2'` 只能当 Pong，**绝不回包**（否则两边互相回 Pong 形成无限反射）。
 - 旧单会话路径 `/ws?session_id=` 是有意保留的过渡兼容路径（见 `ws-multiplex.md` §9）；除非任务明确要求，不要删除。
 - 终端初始化顺序、`SetReplayDone` 与上行输入门控（`apps/web/src/utils/ws.ts`）、输出重放（`internal/session/session.go`）互相耦合；改输入/输出/重放路径先读对应注释与测试，别提前打开上行输入。
-- 前端是 Vue 3 `<script setup lang="ts">`。用户可见文案统一放 `apps/web/src/utils/i18n.ts`，中文和英文都要补齐；API 调用走 `apps/web/src/utils/api.ts`（令牌由 `getToken` 提供）；不要另开第二条业务 WebSocket。
+- 前端是 Vue 3 `<script setup lang="ts">`。用户可见文案统一放 `apps/web/src/utils/i18n.ts`，中文和英文都要补齐；API 调用走 `apps/web/src/utils/api.ts`（令牌由 `getToken` 提供）；除 ADR-0009 的屏幕分享信令外不要另开 WebSocket。
 
 ### 领域与后端
 

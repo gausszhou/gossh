@@ -60,6 +60,15 @@
         <Lock v-if="activeLocked" :size="15" />
         <LockOpen v-else :size="15" />
       </button>
+      <!-- 分享当前标签页的画面(WebRTC) -->
+      <button
+        v-if="activeTab"
+        class="icon-btn"
+        :title="t('share.title')"
+        @click="emit('share')"
+      >
+        <ScreenShare :size="15" />
+      </button>
       <button class="icon-btn" :title="t('tab.settings')" @click="emit('settings')">
         <Settings :size="15" />
       </button>
@@ -69,7 +78,7 @@
 
 <script setup lang="ts">
 import { computed, ref, onBeforeUnmount } from 'vue'
-import { Lock, LockOpen, PanelLeftClose, PanelLeftOpen, Settings, X } from 'lucide-vue-next'
+import { Lock, LockOpen, PanelLeftClose, PanelLeftOpen, ScreenShare, Settings, X } from 'lucide-vue-next'
 import { t } from '../utils/i18n'
 import { logger } from '../utils/logger'
 import { formatLatency, latencyClass, latencyTitleKey } from '../utils/latency'
@@ -94,6 +103,8 @@ const emit = defineEmits<{
     (e: 'toggle-sidebar'): void
     // 锁定/解锁当前活动会话(豁免空闲淘汰)
     (e: 'toggle-lock', tab: AppTab): void
+    // 分享当前标签页的画面(WebRTC)
+    (e: 'share'): void
 }>()
 
 // 当前活动页签及其锁定状态(服务端 status 返回的 locked)。
