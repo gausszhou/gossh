@@ -60,7 +60,12 @@ const terminalIds = ref<string[]>([])
 const ui = ref<SharedUI | null>(null)
 const viewerForwardHost: Host = { id: '', name: '', address: '', user: '', credential: { kind: 'default' } }
 const elements = new Map<string, HTMLElement>()
-const terminals = new Map<string, Terminal>()
+interface ViewerTerminal {
+    slots: [HTMLElement, HTMLElement]
+    terms: [Terminal, Terminal]
+    front: number
+}
+const terminals = new Map<string, ViewerTerminal>()
 const pending = new Map<string, SharedTerminalSnapshot>()
 const writing = new Set<string>()
 let socket: WebSocket | null = null
@@ -78,7 +83,11 @@ function setTerminalElement(id: string, el: unknown): void {
 function removeTerminal(id: string): void {
     pending.delete(id)
     writing.delete(id)
-    terminals.get(id)?.dispose()
+    const viewer = terminals.get(id)
+    if (viewer) {
+        for (const term of viewer.terms) term.dispose()
+        for (const slot of viewer.slots) slot.remove()
+    }
     terminals.delete(id)
     elements.delete(id)
 }
@@ -97,30 +106,51 @@ function flushTerminal(id: string): void {
         if (disposed || !snapshot || writing.has(id)) return
         const el = elements.get(id)
         if (!el) return
-        let term = terminals.get(id)
-        if (!term) {
-            term = new Terminal({
-                cols: snapshot.columns,
-                rows: snapshot.rows,
-                scrollback: 1000,
-                disableStdin: true,
-                cursorBlink: false,
-                fontSize: 14,
-                fontFamily: 'Menlo, Monaco, Consolas, "DejaVu Sans Mono", monospace',
-            })
-            terminals.set(id, term)
-            term.open(el)
-        } else {
-            term.reset()
-            term.resize(snapshot.columns, snapshot.rows)
+        let viewer = terminals.get(id)
+        if (!viewer) {
+            const createSlot = (): [HTMLElement, Terminal] => {
+                const slot = document.createElement('div')
+                slot.className = 'viewer-terminal-slot staging'
+                el.appendChild(slot)
+                const term = new Terminal({
+                    cols: snapshot.columns,
+                    rows: snapshot.rows,
+                    scrollback: 1000,
+                    disableStdin: true,
+                    cursorBlink: false,
+                    fontSize: 14,
+                    fontFamily: 'Menlo, Monaco, Consolas, "DejaVu Sans Mono", monospace',
+                })
+                term.open(slot)
+                return [slot, term]
+            }
+            const [slot0, term0] = createSlot()
+            const [slot1, term1] = createSlot()
+            viewer = { slots: [slot0, slot1], terms: [term0, term1], front: 1 }
+            terminals.set(id, viewer)
         }
+        const current = viewer
+        const back = 1 - current.front
+        const term = current.terms[back]
+        term.reset()
+        term.resize(snapshot.columns, snapshot.rows)
         writing.add(id)
         term.write(snapshot.serialized, () => {
-            if (terminals.get(id) !== term) return
-            writing.delete(id)
+            if (terminals.get(id) !== current) return
             term.scrollToLine(Math.max(0, term.buffer.active.baseY - snapshot.scrollOffset))
-            if (pending.get(id) === snapshot) pending.delete(id)
-            else flushTerminal(id)
+            // xterm 的 write 回调早于浏览器渲染。先在隐藏槽位完成绘制，
+            // 再一次性切换，避免把清空或部分解析的画面展示给观看者。
+            const rendered = term.onRender(() => {
+                rendered.dispose()
+                if (terminals.get(id) !== current) return
+                current.slots[current.front].classList.add('staging')
+                current.slots[back].classList.remove('staging')
+                current.front = back
+                writing.delete(id)
+                if (pending.get(id) === snapshot) pending.delete(id)
+                else flushTerminal(id)
+            })
+            term.refresh(0, term.rows - 1)
         })
     })
 }
@@ -128,8 +158,8 @@ function flushTerminal(id: string): void {
 function makeReceiver(): TerminalReceiver {
     return new TerminalReceiver(
         (items) => {
-            for (const id of terminals.keys()) removeTerminal(id)
-            pending.clear()
+            for (const id of pending.keys()) if (!(id in items)) removeTerminal(id)
+            for (const id of terminals.keys()) if (!(id in items)) removeTerminal(id)
             terminalIds.value = Object.keys(items)
             for (const [id, snapshot] of Object.entries(items)) applyTerminal(id, snapshot)
             phase.value = 'connected'
@@ -217,7 +247,8 @@ onBeforeUnmount(() => {
 .viewer-stage { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
 .viewer-pane { flex: 1; min-height: 180px; overflow: auto; background: var(--term-bg); }
 .viewer-pane-label { padding: 4px 8px; color: var(--fg-muted); }
-.viewer-terminal { overflow: auto; padding: 8px; pointer-events: none; }
+.viewer-terminal { position: relative; overflow: auto; padding: 8px; pointer-events: none; }
+.viewer-terminal :deep(.viewer-terminal-slot.staging) { position: absolute; top: 8px; left: 8px; right: 8px; visibility: hidden; }
 .viewer-placeholder { margin: auto; padding: 24px; color: var(--fg-dim); }
 .viewer-status { position: absolute; top: 12px; right: 12px; padding: 8px 12px; background: var(--bg-bar); color: var(--fg); }
 </style>

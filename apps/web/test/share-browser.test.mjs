@@ -125,38 +125,49 @@ viewer.on('websocket', (ws) => {
     await secondViewer.goto(link, { waitUntil: 'domcontentloaded' })
     await secondViewer.getByText('This share has expired or does not exist', { exact: true }).waitFor({ timeout: 10000 })
     await secondViewer.close()
-    await viewer.locator('.viewer-pane:visible .xterm-rows').getByText('GOSSH_E2E_SECOND', { exact: false }).first().waitFor({ timeout: 10000 })
+    await viewer.locator('.viewer-pane:visible .viewer-terminal-slot:not(.staging) .xterm-rows').getByText('GOSSH_E2E_SECOND', { exact: false }).first().waitFor({ timeout: 10000 })
     await publisher.locator('.tab').first().click()
     await viewer.locator(`.tab.active[data-tab-id="${firstId}"]`).waitFor({ timeout: 10000 })
-    await viewer.locator('.viewer-pane:visible .xterm-rows').getByText('GOSSH_E2E_FIRST', { exact: false }).first().waitFor({ timeout: 10000 })
+    await viewer.locator('.viewer-pane:visible .viewer-terminal-slot:not(.staging) .xterm-rows').getByText('GOSSH_E2E_FIRST', { exact: false }).first().waitFor({ timeout: 10000 })
     const input = publisher.locator('.terminal-pane:visible .xterm-helper-textarea')
-    await viewer.locator('.viewer-pane:visible .xterm').evaluate((el) => { window.__sharedTerminalElement = el })
     await input.fill("printf '\\033[?1049h\\033[HSHARE_ALT_SCREEN'")
     await input.press('Enter')
-    await viewer.locator('.viewer-pane:visible .xterm-rows').getByText('SHARE_ALT_SCREEN', { exact: false }).first().waitFor({ timeout: 10000 })
+    await viewer.locator('.viewer-pane:visible .viewer-terminal-slot:not(.staging) .xterm-rows').getByText('SHARE_ALT_SCREEN', { exact: false }).first().waitFor({ timeout: 10000 })
     await input.fill("printf '\\033[?1049l'")
     await input.press('Enter')
-    await viewer.locator('.viewer-pane:visible .xterm-rows').getByText('GOSSH_E2E_FIRST', { exact: false }).first().waitFor({ timeout: 10000 })
-    assert.equal(await viewer.locator('.viewer-pane:visible .xterm').evaluate((el) => el === window.__sharedTerminalElement), true)
+    await viewer.locator('.viewer-pane:visible .viewer-terminal-slot:not(.staging) .xterm-rows').getByText('GOSSH_E2E_FIRST', { exact: false }).first().waitFor({ timeout: 10000 })
+    await viewer.evaluate(() => {
+        window.__shareFrames = { missing: 0, frames: 0, running: true }
+        const sample = () => {
+            if (!window.__shareFrames.running) return
+            const rows = document.querySelector('.viewer-pane:not([style*="display: none"]) .viewer-terminal-slot:not(.staging) .xterm-rows')
+            window.__shareFrames.frames++
+            if (!rows?.textContent?.includes('GOSSH_E2E_FIRST')) window.__shareFrames.missing++
+            requestAnimationFrame(sample)
+        }
+        requestAnimationFrame(sample)
+    })
     await input.fill(`for i in $(seq 1 12); do printf 'SHARE_LIVE_%02d\\n' "$i"; sleep 0.1; done`)
     await input.press('Enter')
-    await viewer.locator('.viewer-pane:visible .xterm-rows').getByText('SHARE_LIVE_12', { exact: false }).first().waitFor({ timeout: 10000 })
-    assert.equal(await viewer.locator('.viewer-pane:visible .xterm').evaluate((el) => el === window.__sharedTerminalElement), true)
+    await viewer.locator('.viewer-pane:visible .viewer-terminal-slot:not(.staging) .xterm-rows').getByText('SHARE_LIVE_12', { exact: false }).first().waitFor({ timeout: 10000 })
+    const frames = await viewer.evaluate(() => { window.__shareFrames.running = false; return window.__shareFrames })
+    assert.ok(frames.frames > 10, 'sampled continuous updates')
+    assert.equal(frames.missing, 0, 'visible terminal must not show an empty or partial snapshot')
     // 连续输出期间改变界面状态，随后滚到回滚区并检查观看页跟随。
     await input.fill(`for i in $(seq 1 80); do printf 'SHARE_SCROLL_%03d\\n' "$i"; done`)
     await input.press('Enter')
     await publisher.locator('.tab-actions-left button').click()
     await viewer.waitForFunction(() => !document.querySelector('.shared-sidebar'))
-    await viewer.locator('.viewer-pane:visible .xterm-rows').getByText('SHARE_SCROLL_080', { exact: false }).first().waitFor({ timeout: 10000 })
+    await viewer.locator('.viewer-pane:visible .viewer-terminal-slot:not(.staging) .xterm-rows').getByText('SHARE_SCROLL_080', { exact: false }).first().waitFor({ timeout: 10000 })
     await publisher.locator('.terminal-pane:visible .xterm-screen').hover()
     await publisher.mouse.wheel(0, -5000)
     try {
-        await viewer.locator('.viewer-pane:visible .xterm-rows').getByText('SHARE_SCROLL_001', { exact: false }).first().waitFor({ timeout: 10000 })
+        await viewer.locator('.viewer-pane:visible .viewer-terminal-slot:not(.staging) .xterm-rows').getByText('SHARE_SCROLL_001', { exact: false }).first().waitFor({ timeout: 10000 })
     } catch (err) {
         console.error('scroll diagnostic', {
             publisher: await publisher.locator('.terminal-pane:visible .xterm-viewport').evaluate((el) => ({ top: el.scrollTop, height: el.scrollHeight, client: el.clientHeight })),
-            viewer: await viewer.locator('.viewer-pane:visible .xterm-viewport').evaluate((el) => ({ top: el.scrollTop, height: el.scrollHeight, client: el.clientHeight })),
-            text: await viewer.locator('.viewer-pane:visible .xterm-rows').innerText(),
+            viewer: await viewer.locator('.viewer-pane:visible .viewer-terminal-slot:not(.staging) .xterm-viewport').evaluate((el) => ({ top: el.scrollTop, height: el.scrollHeight, client: el.clientHeight })),
+            text: await viewer.locator('.viewer-pane:visible .viewer-terminal-slot:not(.staging) .xterm-rows').innerText(),
             updates: terminalUpdates.slice(-10),
         })
         throw err
@@ -302,7 +313,7 @@ viewer.on('websocket', (ws) => {
     await viewer.waitForFunction(() => window.__sockets.filter((ws) => ws.url.includes('/share/watch')).length >= 2, null, { timeout: 10000 })
     await viewer.locator('.viewer-status').waitFor({ state: 'hidden', timeout: 15000 })
     await viewer.locator(`.tab.active[data-tab-id="${firstId}"]`).waitFor()
-    await viewer.locator('.viewer-pane:visible .xterm-rows').getByText('GOSSH_E2E_FIRST', { exact: false }).first().waitFor({ timeout: 10000 })
+    await viewer.locator('.viewer-pane:visible .viewer-terminal-slot:not(.staging) .xterm-rows').getByText('GOSSH_E2E_FIRST', { exact: false }).first().waitFor({ timeout: 10000 })
     const decoded = Buffer.concat(wire).toString('utf8')
     for (const secret of ['E2E_PASSWORD_MUST_NOT_LEAK', '/E2E_PRIVATE_KEY_MUST_NOT_LEAK', 'E2E_DIALOG_PASSWORD_SECRET', 'E2E_DIALOG_PASSPHRASE_SECRET', token, link.split('#code=')[1]]) {
         assert.ok(!decoded.includes(secret), 'sensitive value appeared in the share stream')
