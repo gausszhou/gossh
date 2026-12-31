@@ -4,6 +4,7 @@
     <Terminal
       ref="terminalRef"
       class="pane-terminal"
+      :share-session-id="sessionId"
       :upload-pasted-image="uploadPastedImage"
       @title="onProgramTitle"
       @link-copied="(status) => emit('link-copied', status)"

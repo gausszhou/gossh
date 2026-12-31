@@ -34,6 +34,7 @@
           @edit="editHost"
           @delete="refreshHosts"
           @new-host="openHostForm(null)"
+          @share-state="hostListShareState = $event"
         />
       </div>
       <span
@@ -117,6 +118,7 @@
       :hosts="hosts"
       @close="hostFormOpen = false"
       @saved="onHostSaved"
+      @share-state="hostFormShareState = $event"
     />
     <CredentialsModal
       :open="credOpen"
@@ -125,6 +127,7 @@
       :error="credError"
       @submit="onCredSubmit"
       @close="credOpen = false"
+      @share-state="credentialShareState = $event"
     />
     <!-- 设置抽屉(收纳访问令牌、已知主机密钥、主题、语言与页面标题)。
          抽屉在挂载时拉取标题/已知主机,卸载时丢弃草稿,所以用 v-if 而不是传 open。 -->
@@ -136,13 +139,14 @@
       @close="settingsOpen = false"
       @theme="onThemeSelect"
       @title-saved="onPageTitleSaved"
+      @share-state="settingsShareState = $event"
     />
 
     <!-- 网络信息弹窗:点击顶部延迟徽标打开(延迟/抖动/上下行速度/流量) -->
-    <NetworkInfoModal v-if="networkOpen" @close="networkOpen = false" />
+    <NetworkInfoModal v-if="networkOpen" @close="networkOpen = false" @share-state="networkShareState = $event" />
 
-    <!-- 屏幕分享(WebRTC):把当前标签页的画面发给一个观看者 -->
-    <ShareModal v-if="shareOpen" @close="shareOpen = false" />
+    <!-- 屏幕分享:把应用状态发给一位只读观看者 -->
+    <ShareModal v-if="shareOpen" :ui-state="sharedUi" @close="shareOpen = false" />
 
     <!-- 主机级端口转发管理(持久定义,连上即生效) -->
     <HostForwardsModal
@@ -150,6 +154,7 @@
       :host="hostForwardsHost"
       @close="hostForwardsHost = null"
       @saved="onHostForwardsSaved"
+      @share-state="forwardsShareState = $event"
     />
   </div>
 </template>
@@ -174,7 +179,11 @@ import {
     applyTheme, currentPreference, onSystemThemeChange, systemDarkQueryMatches,
     notifyThemeChange, type Theme, type ThemePreference,
 } from './utils/theme'
-import { t } from './utils/i18n'
+import { t, lang } from './utils/i18n'
+import {
+    sanitizeShareUI, type SharedHostForm, type SharedCredentialDialog,
+    type SharedSettingsDialog, type SharedNetworkDialog, type SharedForwardsDialog, type SharedHostList,
+} from './utils/share-ui'
 import {
     loadManifest, upsertManifest, removeFromManifest, generateSessionID,
 } from './utils/manifest'
@@ -223,6 +232,9 @@ function onPageTitleSaved(title: string) {
 
 // ── 主机清单 ──
 const hosts = ref<Host[]>([])
+const hostListShareState = ref<SharedHostList>({
+    menuHostId: '', confirmingDeleteId: '', scrollTop: 0, deleteFailed: false,
+})
 
 // ── 侧栏折叠(展开/收起,localStorage 持久化) ──
 const SIDEBAR_COLLAPSED_KEY = 'gossh.sidebarCollapsed'
@@ -885,6 +897,7 @@ function onTabTitle(tab: AppTab, title: string) {
 // ── 主机表单 ──
 const hostFormOpen = ref(false)
 const hostFormHost = ref<Host | null>(null)
+const hostFormShareState = ref<SharedHostForm | null>(null)
 
 function openHostForm(host: Host | null) {
     hostFormHost.value = host
@@ -914,6 +927,33 @@ function showToast(message: string) {
 
 // ── 主机级端口转发(持久定义,会话连接时自动应用) ──
 const hostForwardsHost = ref<Host | null>(null)
+const credentialShareState = ref<SharedCredentialDialog | null>(null)
+const settingsShareState = ref<SharedSettingsDialog | null>(null)
+const networkShareState = ref<SharedNetworkDialog | null>(null)
+const forwardsShareState = ref<SharedForwardsDialog | null>(null)
+watch(settingsOpen, (open) => { if (!open) settingsShareState.value = null })
+watch(networkOpen, (open) => { if (!open) networkShareState.value = null })
+watch(hostForwardsHost, (host) => { if (!host) forwardsShareState.value = null })
+
+const sharedUi = computed(() => sanitizeShareUI({
+    hosts: hosts.value,
+    tabs: tabs.value,
+    activeId: activeTabId.value,
+    sidebarCollapsed: sidebarCollapsed.value,
+    sidebarWidth: sidebarWidth.value,
+    theme: theme.value,
+    language: lang.value,
+    hostForm: hostFormOpen.value ? hostFormShareState.value : null,
+    credentialOpen: credOpen.value,
+    settingsOpen: settingsOpen.value,
+    networkOpen: networkOpen.value,
+    forwardsOpen: hostForwardsHost.value !== null,
+    credentialDialog: credOpen.value ? credentialShareState.value : null,
+    settingsDialog: settingsOpen.value ? settingsShareState.value : null,
+    networkDialog: networkOpen.value ? networkShareState.value : null,
+    forwardsDialog: hostForwardsHost.value ? forwardsShareState.value : null,
+    hostList: hostListShareState.value,
+}))
 
 function openHostForwards(host: Host) {
     hostForwardsHost.value = host

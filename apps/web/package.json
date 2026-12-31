@@ -6,10 +6,13 @@
         "dev": "vite",
         "build": "vite build",
         "preview": "vite preview",
-        "test": "node test/api-timeout.test.mjs && node test/backoff.test.mjs && node test/latency.test.mjs && node test/network.test.mjs && node test/session-channel.test.mjs && node test/share.test.mjs"
+        "test:browser": "node test/share-browser.test.mjs",
+        "test": "node test/api-timeout.test.mjs && node test/backoff.test.mjs && node test/latency.test.mjs && node test/network.test.mjs && node test/session-channel.test.mjs && node test/share.test.mjs && node test/share-terminals.test.mjs && node test/share-terminal-serialize.test.mjs && node test/share-sync.test.mjs"
     },
     "devDependencies": {
         "@vitejs/plugin-vue": "^5.2.0",
+        "@xterm/headless": "^5.5.0",
+        "playwright-core": "^1.66.1",
         "typescript": "^5.7.0",
         "vite": "^6.0.0",
         "vite-plugin-css-injected-by-js": "^3.5.0",
@@ -19,6 +22,7 @@
         "@xterm/addon-clipboard": "^0.2.0",
         "@xterm/addon-fit": "^0.10.0",
         "@xterm/addon-image": "^0.9.0",
+        "@xterm/addon-serialize": "^0.13.0",
         "@xterm/addon-web-links": "^0.11.0",
         "@xterm/addon-webgl": "^0.18.0",
         "@xterm/xterm": "^5.5.0",

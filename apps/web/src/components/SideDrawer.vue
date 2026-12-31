@@ -6,8 +6,9 @@
     <Transition name="side-drawer" appear>
       <div
         class="side-overlay"
+        :inert="readOnly || undefined"
         :style="{ '--drawer-width': width }"
-        @mousedown.self="emit('close')"
+        @mousedown.self="close"
       >
         <aside
           ref="panel"
@@ -33,6 +34,7 @@ const props = withDefaults(
         label: string
         // 宽屏下的宽度(窄屏统一 100vw,见样式里的 900px 断点)。
         width?: string
+        readOnly?: boolean
     }>(),
     { width: '560px' },
 )
@@ -53,7 +55,11 @@ let lastActive: HTMLElement | null = null
 // withModifiers 的未知项忽略),写成 `@keydown.esc.window` 实际只绑在
 // 元素上——焦点一旦跑到抽屉外, Esc 就收不到了。
 function onWindowKey(e: KeyboardEvent) {
-    if (e.key === 'Escape') emit('escape')
+    if (!props.readOnly && e.key === 'Escape') emit('escape')
+}
+
+function close() {
+    if (!props.readOnly) emit('close')
 }
 
 function restoreFocus() {
@@ -75,6 +81,7 @@ function focusables(): HTMLElement[] {
 // Tab 循环:焦点走到最后一个再 Tab 回到第一个,反向同理;焦点意外跑到
 // 抽屉外(理论上不该发生)时也拉回来,避免落到被遮罩盖住的后台控件上。
 function onTabKey(e: KeyboardEvent) {
+    if (props.readOnly) return
     if (e.key !== 'Tab') return
     const list = focusables()
     if (list.length === 0) {
@@ -97,6 +104,7 @@ function onTabKey(e: KeyboardEvent) {
 // 打开时优先聚焦使用方标记 [data-autofocus] 的元素(通常是主输入框),
 // 其次是第一个可聚焦元素;关闭(卸载)时归还焦点。
 onMounted(async () => {
+    if (props.readOnly) return
     lastActive = document.activeElement as HTMLElement | null
     window.addEventListener('keydown', onWindowKey)
     await nextTick()

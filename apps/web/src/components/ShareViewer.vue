@@ -1,233 +1,220 @@
 <template>
-  <!-- 分享观看页(/share#code=...):只看一路视频,没有访问令牌,
-       也不调用任何 /api 接口。信令走 /share/watch?code=...,媒体是
-       两个浏览器之间的 P2P 直连(只有主机候选,同机/局域网可用)。 -->
   <div class="viewer">
     <div class="viewer-bar">
-      <span class="viewer-title">{{ t('share.viewerTitle') }}</span>
-      <span class="viewer-state" :class="`state-${phase}`">
-        <span class="viewer-dot" aria-hidden="true"></span>{{ stateText }}
-      </span>
+      <span>{{ t('share.viewerTitle') }}</span>
+      <span>{{ stateText }}</span>
     </div>
-
-    <div class="viewer-stage">
-      <video ref="videoEl" class="viewer-video" :class="{ hidden: phase !== 'connected' }" muted autoplay playsinline></video>
-      <div v-if="phase !== 'connected'" class="viewer-placeholder">
-        {{ phase === 'error' ? errorText : t('share.viewerWaiting') }}
+    <div class="shared-app" inert>
+      <aside v-if="ui && !ui.sidebarCollapsed" class="shared-sidebar" :style="{ width: `${ui.sidebarWidth}px` }">
+        <HostList :hosts="ui.hosts" :shared-state="ui.hostList" read-only />
+      </aside>
+      <div class="shared-main">
+        <TabBar v-if="ui" :tabs="ui.tabs" :active-id="ui.activeId" :collapsed="ui.sidebarCollapsed" />
+        <div class="viewer-stage">
+          <div v-for="id in terminalIds" v-show="!ui || ui.activeId === id" :key="id" class="viewer-pane">
+            <div v-if="ui" class="viewer-pane-label">{{ ui.tabs.find((tab) => tab.id === id)?.hostLabel }}</div>
+            <div :ref="(el) => setTerminalElement(id, el)" class="viewer-terminal"></div>
+          </div>
+          <div v-if="!terminalIds.length" class="viewer-placeholder">
+            {{ phase === 'error' ? t('share.viewerExpired') : t('share.viewerWaiting') }}
+          </div>
+        </div>
       </div>
+      <HostFormModal v-if="ui?.hostForm" :open="true" :host="null"
+        :hosts="ui.hosts" :shared-state="ui.hostForm" read-only />
+      <CredentialsModal v-if="ui?.credentialOpen" :open="true"
+        :message="ui.credentialDialog?.message ?? ''" :busy="ui.credentialDialog?.busy"
+        :error="ui.credentialDialog?.hasError ? t('common.error') : ''"
+        :shared-state="ui.credentialDialog" read-only />
+      <SettingsDrawer v-if="ui?.settingsOpen" :theme="ui.settingsDialog?.theme ?? 'system'"
+        :resolved-theme="ui.theme" :system-theme="ui.settingsDialog?.systemTheme"
+        :shared-state="ui.settingsDialog" read-only />
+      <NetworkInfoModal v-if="ui?.networkOpen" :shared-state="ui.networkDialog" read-only />
+      <HostForwardsModal v-if="ui?.forwardsOpen" :host="viewerForwardHost"
+        :shared-state="ui.forwardsDialog" read-only />
     </div>
-
     <p class="viewer-hint">{{ t('share.viewerHint') }}</p>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { parseShareSignal, shareCodeFromHash, signalingURL } from '../utils/share'
-import { SharePeer } from '../utils/share-peer'
-import { logger } from '../utils/logger'
-import { t } from '../utils/i18n'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { Terminal } from '@xterm/xterm'
+import '@xterm/xterm/css/xterm.css'
+import HostList from './HostList.vue'
+import TabBar from './TabBar.vue'
+import CredentialsModal from './CredentialsModal.vue'
+import NetworkInfoModal from './NetworkInfoModal.vue'
+import SettingsDrawer from './SettingsDrawer.vue'
+import HostForwardsModal from './HostForwardsModal.vue'
+import HostFormModal from './HostFormModal.vue'
+import { shareCodeFromHash, signalingURL } from '../utils/share'
+import { TerminalReceiver } from '../utils/share-sync'
+import type { SharedTerminalSnapshot } from '../utils/share-terminals'
+import type { SharedUI } from '../utils/share-ui'
+import type { Host } from '../utils/types'
+import { t, lang } from '../utils/i18n'
+import { notifyThemeChange } from '../utils/theme'
 
-type Phase = 'waiting' | 'connecting' | 'connected' | 'ended' | 'error'
-
+type Phase = 'waiting' | 'connected' | 'ended' | 'error'
 const phase = ref<Phase>('waiting')
-const errorText = ref('')
-const videoEl = ref<HTMLVideoElement | null>(null)
-
-let signal: WebSocket | null = null
-let peer: SharePeer | null = null
+const terminalIds = ref<string[]>([])
+const ui = ref<SharedUI | null>(null)
+const viewerForwardHost: Host = { id: '', name: '', address: '', user: '', credential: { kind: 'default' } }
+const elements = new Map<string, HTMLElement>()
+const terminals = new Map<string, Terminal>()
+const pending = new Map<string, SharedTerminalSnapshot>()
+let socket: WebSocket | null = null
+let resume = ''
+let retryTimer: ReturnType<typeof setTimeout> | null = null
+let retryUntil = 0
+let disposed = false
+let receiver = makeReceiver()
 
 const stateText = computed(() => {
     switch (phase.value) {
-        case 'connected':
-            return t('share.viewerConnected')
-        case 'connecting':
-            return t('share.viewerConnecting')
-        case 'ended':
-            return t('share.viewerEnded')
-        case 'error':
-            return t('share.viewerFailed')
-        default:
-            return t('share.viewerWaiting')
+        case 'connected': return t('share.viewerConnected')
+        case 'ended': return t('share.viewerEnded')
+        case 'error': return t('share.viewerFailed')
+        default: return t('share.viewerWaiting')
     }
 })
 
-function sendSignal(text: string) {
-    if (signal && signal.readyState === WebSocket.OPEN) signal.send(text)
+function setTerminalElement(id: string, el: unknown): void {
+    if (el instanceof HTMLElement) elements.set(id, el)
+    else elements.delete(id)
 }
 
-function handlePeerState(state: RTCPeerConnectionState) {
-    if (state === 'connected') phase.value = 'connected'
-    else if (state === 'failed') {
-        phase.value = 'error'
-        errorText.value = t('share.viewerFailed')
-        // 连接失败是终态:收掉信令,让分享方也知道观看已结束。
-        cleanup()
-    }
+function removeTerminal(id: string): void {
+    pending.delete(id)
+    terminals.get(id)?.dispose()
+    terminals.delete(id)
+    elements.delete(id)
 }
 
-function openSignal(code: string) {
-    const url = signalingURL(window.location.protocol, window.location.host, 'watch', { code })
-    const ws = new WebSocket(url)
-    signal = ws
-    ws.onmessage = async (ev) => {
-        if (ws !== signal) return
-        await onSignal(typeof ev.data === 'string' ? ev.data : '')
-    }
-    ws.onclose = () => {
-        if (ws !== signal) return
-        // 服务端关掉信令(分享结束/超时)或网络断了:结束观看。还没收到过
-        // offer 就断了,多半是分享码已失效(过期/已被别人用掉),按"过期"
-        // 提示;已经看过画面的,按"分享已结束"提示。
-        const neverConnected = phase.value === 'waiting'
-        cleanup()
-        if (phase.value !== 'error') phase.value = 'ended'
-        if (neverConnected) {
-            phase.value = 'error'
-            errorText.value = t('share.viewerExpired')
+// 使用独立只读 xterm，不安装剪贴板或链接插件，也没有 onData/resize
+// 上行；即使快照中包含终端查询，应答也不会发送给任何会话。
+function applyTerminal(id: string, snapshot: SharedTerminalSnapshot): void {
+    pending.set(id, snapshot)
+    if (!terminalIds.value.includes(id)) terminalIds.value = [...terminalIds.value, id]
+    void nextTick(() => {
+        if (disposed || pending.get(id) !== snapshot) return
+        const el = elements.get(id)
+        if (!el) return
+        removeTerminal(id)
+        elements.set(id, el)
+        const term = new Terminal({
+            cols: snapshot.columns,
+            rows: snapshot.rows,
+            scrollback: 1000,
+            disableStdin: true,
+            cursorBlink: false,
+            fontSize: 14,
+            fontFamily: 'Menlo, Monaco, Consolas, "DejaVu Sans Mono", monospace',
+        })
+        terminals.set(id, term)
+        term.open(el)
+        term.write(snapshot.serialized, () => {
+            if (terminals.get(id) !== term) return
+            term.scrollToLine(Math.max(0, term.buffer.active.baseY - snapshot.scrollOffset))
+        })
+    })
+}
+
+function makeReceiver(): TerminalReceiver {
+    return new TerminalReceiver(
+        (items) => {
+            for (const id of terminals.keys()) removeTerminal(id)
+            pending.clear()
+            terminalIds.value = Object.keys(items)
+            for (const [id, snapshot] of Object.entries(items)) applyTerminal(id, snapshot)
+            phase.value = 'connected'
+        },
+        (id, snapshot) => {
+            if (snapshot) applyTerminal(id, snapshot)
+            else {
+                removeTerminal(id)
+                terminalIds.value = terminalIds.value.filter((item) => item !== id)
+            }
+        },
+        (state) => {
+            ui.value = state
+            lang.value = state.language
+            document.documentElement.dataset.theme = state.theme
+            notifyThemeChange(state.theme)
+        },
+    )
+}
+
+function connect(param: { code?: string; resume?: string }): void {
+    const ws = new WebSocket(signalingURL(window.location.protocol, window.location.host, 'watch', param))
+    socket = ws
+    let welcomed = false
+    receiver = makeReceiver()
+    ws.onmessage = (event) => {
+        if (socket !== ws || typeof event.data !== 'string') return
+        try {
+            const msg = JSON.parse(event.data)
+            if (!welcomed) {
+                if (msg.v !== 1 || msg.type !== 'welcome' || typeof msg.resume !== 'string' ||
+                    !/^[a-f0-9]{32}$/.test(msg.resume)) throw new Error('invalid welcome')
+                resume = msg.resume
+                welcomed = true
+                retryUntil = 0
+                ws.send(JSON.stringify({ v: 1, type: 'ready' }))
+            } else {
+                receiver.accept(event.data)
+            }
+        } catch {
+            // 任何状态不同步都通过断线恢复完整快照，不展示损坏状态。
+            ws.close()
         }
     }
-    ws.onerror = () => logger.warn('share', 'viewer signaling error')
-}
-
-async function onSignal(data: string) {
-    if (!peer) return
-    const msg = parseShareSignal(data)
-    if (!msg) return
-    if (msg.sdp?.type === 'offer') phase.value = 'connecting'
-    try {
-        // SharePeer 负责远端候选排队、设置远端描述,并在收到 offer 时回 answer。
-        await peer.applyRemote(data)
-    } catch (err) {
-        logger.warn('share', 'viewer signal failed: %s', err)
-        phase.value = 'error'
-        errorText.value = t('share.viewerFailed')
-        cleanup()
+    ws.onclose = () => {
+        if (socket !== ws || disposed) return
+        socket = null
+        if (!resume) {
+            phase.value = 'error'
+            return
+        }
+        phase.value = 'waiting'
+        if (!retryUntil) retryUntil = Date.now() + 30_000
+        if (Date.now() >= retryUntil) {
+            phase.value = 'ended'
+            return
+        }
+        retryTimer = setTimeout(() => connect({ resume }), 500)
     }
-}
-
-function cleanup() {
-    if (signal) {
-        const ws = signal
-        signal = null
-        ws.close()
-    }
-    peer?.close()
-    peer = null
-    if (videoEl.value) videoEl.value.srcObject = null
 }
 
 onMounted(() => {
     const code = shareCodeFromHash(window.location.hash)
     if (!code) {
         phase.value = 'error'
-        errorText.value = t('share.viewerExpired')
         return
     }
-    const conn = new SharePeer(sendSignal, handlePeerState)
-    conn.pc.ontrack = (ev) => {
-        if (peer !== conn) return
-        if (videoEl.value) {
-            videoEl.value.srcObject = ev.streams[0] ?? new MediaStream([ev.track])
-            void videoEl.value.play().catch(() => {})
-        }
-        phase.value = 'connected'
-    }
-    peer = conn
-    openSignal(code)
+    connect({ code })
 })
 
-onBeforeUnmount(cleanup)
+onBeforeUnmount(() => {
+    disposed = true
+    if (retryTimer) clearTimeout(retryTimer)
+    socket?.close()
+    socket = null
+    for (const id of terminals.keys()) removeTerminal(id)
+})
 </script>
 
 <style scoped>
-.viewer {
-    display: flex;
-    flex-direction: column;
-    height: 100vh;
-    background: var(--bg-app);
-    color: var(--fg);
-    font-family: inherit;
-}
-
-.viewer-bar {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 8px 14px;
-    background: var(--bg-bar);
-    border-bottom: 1px solid var(--bg-bar-border);
-    font-size: 13px;
-}
-
-.viewer-title {
-    color: var(--fg-bright);
-    font-weight: 600;
-}
-
-.viewer-state {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    font-size: 12px;
-    color: var(--fg-dim);
-}
-
-.viewer-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--dot-idle);
-}
-
-.state-connected .viewer-dot {
-    background: var(--net-good);
-}
-
-.state-error .viewer-dot {
-    background: var(--net-bad);
-}
-
-.viewer-stage {
-    position: relative;
-    flex: 1;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    overflow: hidden;
-    background: var(--term-bg);
-}
-
-.viewer-video {
-    max-width: 100%;
-    max-height: 100%;
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-}
-
-.viewer-video.hidden {
-    display: none;
-}
-
-.viewer-placeholder {
-    position: absolute;
-    inset: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 24px;
-    text-align: center;
-    font-size: 13px;
-    color: var(--fg-dim);
-}
-
-.viewer-hint {
-    margin: 0;
-    padding: 8px 14px;
-    background: var(--bg-bar);
-    border-top: 1px solid var(--bg-bar-border);
-    font-size: 11px;
-    color: var(--fg-muted);
-}
+.viewer { display: flex; flex-direction: column; height: 100vh; background: var(--bg-app); color: var(--fg); }
+.viewer-bar { display: flex; gap: 12px; padding: 8px 14px; background: var(--bg-bar); border-bottom: 1px solid var(--bg-bar-border); }
+.shared-app { position: relative; display: flex; flex: 1; min-height: 0; overflow: hidden; }
+.shared-sidebar { flex: 0 0 auto; max-width: 60%; background: var(--bg-bar); border-right: 1px solid var(--bg-bar-border); overflow: hidden; }
+.shared-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.viewer-stage { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
+.viewer-pane { flex: 1; min-height: 180px; overflow: auto; background: var(--term-bg); }
+.viewer-pane-label { padding: 4px 8px; color: var(--fg-muted); }
+.viewer-terminal { overflow: auto; padding: 8px; pointer-events: none; }
+.viewer-placeholder { margin: auto; padding: 24px; color: var(--fg-dim); }
+.viewer-hint { margin: 0; padding: 8px 14px; background: var(--bg-bar); font-size: 11px; color: var(--fg-muted); }
 </style>

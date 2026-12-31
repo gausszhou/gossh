@@ -6,46 +6,47 @@
   <Teleport to="body">
     <div
       class="net-overlay"
+      :inert="readOnly || undefined"
       role="dialog"
       aria-modal="true"
       :aria-label="t('net.title')"
-      @mousedown.self="emit('close')"
+      @mousedown.self="close"
     >
       <div class="net-dialog">
         <div class="net-header">
           <span class="net-title">{{ t('net.title') }}</span>
-          <span class="net-state" :class="snapshot.connected ? 'state-live' : 'state-down'">
+          <span class="net-state" :class="display.connected ? 'state-live' : 'state-down'">
             <span class="net-dot" aria-hidden="true"></span>
-            {{ snapshot.connected ? t('net.connected') : t('net.disconnected') }}
+            {{ display.connected ? t('net.connected') : t('net.disconnected') }}
           </span>
           <span class="net-spacer"></span>
-          <button class="net-close" type="button" :title="t('settings.close')" @click="emit('close')">✕</button>
+          <button class="net-close" type="button" :title="t('settings.close')" @click="close">✕</button>
         </div>
 
         <dl class="net-grid">
           <div class="net-item">
             <dt>{{ t('net.latency') }}</dt>
-            <dd class="net-value">{{ formatMs(snapshot.latencyMs, t('net.noValue')) }}</dd>
+            <dd class="net-value">{{ display.latency }}</dd>
           </div>
           <div class="net-item">
             <dt>{{ t('net.jitter') }}</dt>
-            <dd class="net-value">{{ formatMs(snapshot.jitterMs, t('net.noValue')) }}</dd>
+            <dd class="net-value">{{ display.jitter }}</dd>
           </div>
           <div class="net-item">
             <dt>{{ t('net.upSpeed') }}</dt>
-            <dd class="net-value">{{ rateText('out') }}</dd>
+            <dd class="net-value">{{ display.upSpeed }}</dd>
           </div>
           <div class="net-item">
             <dt>{{ t('net.downSpeed') }}</dt>
-            <dd class="net-value">{{ rateText('in') }}</dd>
+            <dd class="net-value">{{ display.downSpeed }}</dd>
           </div>
           <div class="net-item">
             <dt>{{ t('net.upTraffic') }}</dt>
-            <dd class="net-value">{{ formatBytes(snapshot.bytesOut) }}</dd>
+            <dd class="net-value">{{ display.upTraffic }}</dd>
           </div>
           <div class="net-item">
             <dt>{{ t('net.downTraffic') }}</dt>
-            <dd class="net-value">{{ formatBytes(snapshot.bytesIn) }}</dd>
+            <dd class="net-value">{{ display.downTraffic }}</dd>
           </div>
         </dl>
 
@@ -56,16 +57,19 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { getMultiplexer } from '../utils/multiplexer'
 import { RateMeter, formatBytes, formatMs, formatSpeed } from '../utils/network'
 import { t } from '../utils/i18n'
+import type { SharedNetworkDialog } from '../utils/share-ui'
 
 // 挂载即打开:App 用 v-if 控制生命周期(与设置抽屉同一约定),
 // 关闭时卸载组件,弹窗内部状态随之重置。
 const emit = defineEmits<{
     (e: 'close'): void
+    (e: 'share-state', state: SharedNetworkDialog): void
 }>()
+const props = defineProps<{ readOnly?: boolean; sharedState?: SharedNetworkDialog | null }>()
 
 // 250ms 刷新一次:速度取最近约 2s 的窗口,肉眼看到的是平滑值;
 // 延迟/抖动跟随连接级 Ping(弹窗打开时被加快到 1s)。
@@ -73,17 +77,43 @@ const REFRESH_MS = 250
 // 弹窗打开期间 RTT 采样周期(默认 5s 太长,抖动需要更多样本)。
 const FAST_PROBE_INTERVAL_MS = 1000
 
-const mux = getMultiplexer()
-const snapshot = ref(mux.networkSnapshot())
+const mux = props.readOnly ? null : getMultiplexer()
+const snapshot = ref(mux?.networkSnapshot() ?? null)
 const meter = new RateMeter(2000)
 const rates = ref<{ inBps: number; outBps: number } | null>(null)
 let timer: number | null = null
 
 function sample() {
+    if (!mux) return
     const next = mux.networkSnapshot()
     snapshot.value = next
     meter.push(performance.now(), next.bytesIn, next.bytesOut)
     rates.value = meter.rates()
+    emit('share-state', {
+        connected: next.connected, latency: formatMs(next.latencyMs, t('net.noValue')),
+        jitter: formatMs(next.jitterMs, t('net.noValue')),
+        upSpeed: rateText('out'), downSpeed: rateText('in'),
+        upTraffic: formatBytes(next.bytesOut), downTraffic: formatBytes(next.bytesIn),
+    })
+}
+
+const display = computed<SharedNetworkDialog>(() => {
+    if (props.readOnly) return props.sharedState ?? {
+        connected: false, latency: t('net.noValue'), jitter: t('net.noValue'),
+        upSpeed: t('net.noValue'), downSpeed: t('net.noValue'),
+        upTraffic: t('net.noValue'), downTraffic: t('net.noValue'),
+    }
+    const value = snapshot.value
+    return {
+        connected: value?.connected ?? false, latency: formatMs(value?.latencyMs ?? null, t('net.noValue')),
+        jitter: formatMs(value?.jitterMs ?? null, t('net.noValue')),
+        upSpeed: rateText('out'), downSpeed: rateText('in'),
+        upTraffic: formatBytes(value?.bytesOut ?? 0), downTraffic: formatBytes(value?.bytesIn ?? 0),
+    }
+})
+
+function close() {
+    if (!props.readOnly) emit('close')
 }
 
 // rateText 区分"刚打开还没有窗口"与"确实 0 B/s":前者显示 —。
@@ -95,10 +125,11 @@ function rateText(direction: 'in' | 'out'): string {
 // Esc 挂在 window 上:`.window` 不是 Vue 的事件修饰符(编译后会被当成
 // key alias,而非 window 监听),焦点在弹窗外时也要能关闭弹窗。
 function onWindowKey(e: KeyboardEvent) {
-    if (e.key === 'Escape') emit('close')
+    if (e.key === 'Escape') close()
 }
 
 onMounted(() => {
+    if (!mux) return
     // 弹窗打开期间把 RTT 采样加快到 1s:抖动的样本数才够(默认 5s 要等
     // 半分钟才有可读的抖动)。关闭时恢复默认周期。
     mux.setProbeInterval(FAST_PROBE_INTERVAL_MS)
@@ -113,7 +144,7 @@ onBeforeUnmount(() => {
         timer = null
     }
     window.removeEventListener('keydown', onWindowKey)
-    mux.setProbeInterval(null)
+    mux?.setProbeInterval(null)
 })
 </script>
 

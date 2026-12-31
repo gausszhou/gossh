@@ -60,7 +60,7 @@
         <Lock v-if="activeLocked" :size="15" />
         <LockOpen v-else :size="15" />
       </button>
-      <!-- 分享当前标签页的画面(WebRTC) -->
+      <!-- 分享应用状态与所有打开的终端 -->
       <button
         v-if="activeTab"
         class="icon-btn"
@@ -103,7 +103,7 @@ const emit = defineEmits<{
     (e: 'toggle-sidebar'): void
     // 锁定/解锁当前活动会话(豁免空闲淘汰)
     (e: 'toggle-lock', tab: AppTab): void
-    // 分享当前标签页的画面(WebRTC)
+    // 分享应用状态与所有打开的终端
     (e: 'share'): void
 }>()
 

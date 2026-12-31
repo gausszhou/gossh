@@ -1,5 +1,5 @@
 <template>
-  <div class="host-list">
+  <div ref="rootEl" class="host-list" :inert="readOnly || undefined">
     <!-- 侧栏头部:分组标题 + 新建主机(+/图标按钮)
          (展开/收起按钮在页签栏最左侧,见 TabBar) -->
     <div class="host-header">
@@ -9,12 +9,13 @@
       </button>
     </div>
 
-    <div class="host-scroll">
+    <div ref="scrollEl" class="host-scroll" @scroll="onListScroll">
       <div
         v-for="h in hosts"
         :key="h.id"
         class="host-row"
-        :class="{ 'menu-open': menuHost?.id === h.id, builtin: h.builtin }"
+        :data-host-id="h.id"
+        :class="{ 'menu-open': displayedMenuHost?.id === h.id, builtin: h.builtin, 'share-confirm': readOnly && displayedConfirm === h.id }"
         :title="h.builtin ? t('host.localTip') : t('host.rowHint')"
         @contextmenu.prevent.stop="onRowContextMenu($event, h)"
       >
@@ -38,7 +39,7 @@
               <Play :size="14" />
             </button>
           </template>
-          <template v-else-if="confirmingDelete === h.id">
+          <template v-else-if="displayedConfirm === h.id">
             <button class="row-btn danger" :title="t('host.act.confirmDelete')" @click.stop="doDelete(h)">
               <Check :size="13" />
             </button>
@@ -69,13 +70,13 @@
 
     </div>
 
-    <div v-if="deleteError" class="host-list-error">{{ deleteError }}</div>
+    <div v-if="displayedDeleteError" class="host-list-error">{{ displayedDeleteError }}</div>
 
     <!-- 右键状态菜单(Teleport 到 body:不受侧栏 overflow 裁剪) -->
     <Teleport to="body">
-      <div v-if="menuHost" class="host-menu-layer" @mousedown.self="closeMenu" @contextmenu.prevent>
-        <div class="host-menu" :style="{ left: menuX + 'px', top: menuY + 'px' }">
-          <div class="host-menu-head">{{ menuHost.name }}</div>
+      <div v-if="displayedMenuHost" class="host-menu-layer" :inert="readOnly || undefined" @mousedown.self="closeMenu" @contextmenu.prevent>
+        <div class="host-menu" :style="{ left: displayedMenuX + 'px', top: displayedMenuY + 'px' }">
+          <div class="host-menu-head">{{ displayedMenuHost.name }}</div>
           <button class="host-menu-item" @click="menuAction('connect')">
             <TerminalIcon :size="14" /><span>{{ t('host.act.connect') }}</span>
           </button>
@@ -96,7 +97,7 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
     ArrowLeftRight, Check, EllipsisVertical, Pencil, Play, Plus,
     Terminal as TerminalIcon, Trash2, X,
@@ -105,9 +106,12 @@ import { deleteHost } from '../utils/api'
 import { t } from '../utils/i18n'
 import { logger } from '../utils/logger'
 import type { Host } from '../utils/types'
+import type { SharedHostList } from '../utils/share-ui'
 
 const props = defineProps<{
     hosts: Host[]
+    readOnly?: boolean
+    sharedState?: SharedHostList
 }>()
 
 const emit = defineEmits<{
@@ -118,9 +122,16 @@ const emit = defineEmits<{
     (e: 'delete', host: Host): void
     // 新建主机(打开 HostFormModal,App 侧 openHostForm(null))
     (e: 'new-host'): void
+    (e: 'share-state', state: SharedHostList): void
 }>()
 
 const confirmingDelete = ref<string | null>(null)
+const rootEl = ref<HTMLElement | null>(null)
+const scrollEl = ref<HTMLElement | null>(null)
+const scrollTop = ref(0)
+const sharedMenuX = ref(0)
+const sharedMenuY = ref(0)
+const displayedConfirm = computed(() => props.readOnly ? props.sharedState?.confirmingDeleteId : confirmingDelete.value)
 
 
 // hostName 渲染主机显示名:内置本地服务器的名字来自 i18n(服务端只给
@@ -150,6 +161,7 @@ function armDelete(h: Host) {
 
 // 删除:两段式确认后直接调 API(App 收到事件后刷新列表)
 async function doDelete(h: Host) {
+    if (props.readOnly) return
     confirmingDelete.value = null
     try {
         await deleteHost(h.id)
@@ -164,6 +176,9 @@ async function doDelete(h: Host) {
 
 // 删除失败的轻提示(内联于列表底部,3s 后消失)
 const deleteError = ref('')
+const displayedDeleteError = computed(() =>
+    props.readOnly ? (props.sharedState?.deleteFailed ? t('common.error') : '') : deleteError.value,
+)
 let deleteErrorTimer: ReturnType<typeof setTimeout> | null = null
 function showDeleteError() {
     if (deleteErrorTimer) clearTimeout(deleteErrorTimer)
@@ -176,8 +191,53 @@ function showDeleteError() {
 const menuHost = ref<Host | null>(null)
 const menuX = ref(0)
 const menuY = ref(0)
+const displayedMenuHost = computed(() => props.readOnly
+    ? props.hosts.find((host) => host.id === props.sharedState?.menuHostId) ?? null
+    : menuHost.value)
+const displayedMenuX = computed(() => props.readOnly ? sharedMenuX.value : menuX.value)
+const displayedMenuY = computed(() => props.readOnly ? sharedMenuY.value : menuY.value)
+
+function positionSharedMenu() {
+    if (!props.readOnly || !displayedMenuHost.value) return
+    const row = [...(rootEl.value?.querySelectorAll<HTMLElement>('.host-row') ?? [])]
+        .find((element) => element.dataset.hostId === displayedMenuHost.value?.id)
+    if (!row) return
+    const bounds = row.getBoundingClientRect()
+    sharedMenuX.value = Math.max(0, Math.min(bounds.right - 20, window.innerWidth - 200))
+    sharedMenuY.value = Math.max(0, Math.min(bounds.top, window.innerHeight - 180))
+}
+
+function onListScroll() {
+    if (!scrollEl.value) return
+    if (props.readOnly) {
+        positionSharedMenu()
+    } else {
+        scrollTop.value = scrollEl.value.scrollTop
+    }
+}
+
+watch([menuHost, confirmingDelete, deleteError, scrollTop], () => {
+    if (props.readOnly) return
+    emit('share-state', {
+        menuHostId: menuHost.value?.id ?? '', confirmingDeleteId: confirmingDelete.value ?? '',
+        scrollTop: scrollTop.value, deleteFailed: !!deleteError.value,
+    })
+}, { immediate: true })
+
+watch(() => [props.sharedState?.menuHostId, props.sharedState?.scrollTop, props.hosts] as const, () => {
+    if (!props.readOnly) return
+    void nextTick(() => {
+        if (scrollEl.value) scrollEl.value.scrollTop = props.sharedState?.scrollTop ?? 0
+        positionSharedMenu()
+    })
+}, { immediate: true })
+
+onMounted(() => {
+    if (props.readOnly) window.addEventListener('resize', positionSharedMenu)
+})
 
 function openMenu(e: MouseEvent, h: Host) {
+    if (props.readOnly) return
     menuHost.value = h
     // 贴边时向左/向上收,避免菜单溢出视口
     menuX.value = Math.min(e.clientX, window.innerWidth - 200)
@@ -203,6 +263,7 @@ watch(menuHost, (v) => {
 })
 
 function menuAction(kind: 'connect' | 'forwards' | 'edit' | 'delete') {
+    if (props.readOnly) return
     const h = menuHost.value
     closeMenu()
     if (!h) return
@@ -219,6 +280,7 @@ function menuAction(kind: 'connect' | 'forwards' | 'edit' | 'delete') {
 }
 
 onBeforeUnmount(() => {
+    window.removeEventListener('resize', positionSharedMenu)
     window.removeEventListener('keydown', onKeydown)
     if (deleteErrorTimer) clearTimeout(deleteErrorTimer)
 })
@@ -373,7 +435,8 @@ onBeforeUnmount(() => {
 }
 
 .host-row:hover .row-actions,
-.host-row:focus-within .row-actions {
+.host-row:focus-within .row-actions,
+.host-row.share-confirm .row-actions {
     display: flex;
 }
 

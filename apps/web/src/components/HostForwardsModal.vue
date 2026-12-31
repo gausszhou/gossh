@@ -2,6 +2,7 @@
   <Teleport to="body">
     <div
       class="hf-overlay"
+      :inert="readOnly || undefined"
       role="dialog"
       aria-modal="true"
       @mousedown.self="close"
@@ -19,7 +20,7 @@
             <div class="hf-row">
               <label class="hf-field hf-kind-field">
                 <span class="hf-label">{{ t('fwd.kind') }}</span>
-                <select v-model="kind" class="hf-input">
+                <select v-model="displayKind" class="hf-input">
                   <option value="local">{{ t('fwd.local') }}</option>
                   <option value="remote">{{ t('fwd.remote') }}</option>
                   <option value="dynamic">{{ t('fwd.dynamic') }}</option>
@@ -28,7 +29,7 @@
               <label class="hf-field">
                 <span class="hf-label">{{ t('fwd.bind') }}</span>
                 <input
-                  v-model="bind"
+                  v-model="displayBind"
                   class="hf-input"
                   type="text"
                   :placeholder="t('fwd.bindPlaceholder')"
@@ -39,31 +40,31 @@
               <label class="hf-field">
                 <span class="hf-label">{{ t('fwd.target') }}</span>
                 <input
-                  v-model="target"
+                  v-model="displayTarget"
                   class="hf-input"
                   type="text"
                   :placeholder="t('fwd.targetPlaceholder')"
                   spellcheck="false"
-                  :disabled="kind === 'dynamic'"
+                  :disabled="displayKind === 'dynamic'"
                   @keydown.enter="add"
                 />
               </label>
             </div>
             <div class="hf-add-row">
-              <button class="btn-primary" :disabled="busy" @click="add">{{ t('fwd.add') }}</button>
+              <button class="btn-primary" :disabled="displayBusy" @click="add">{{ t('fwd.add') }}</button>
             </div>
           </div>
 
-          <div v-if="formError" class="hf-error">{{ formError }}</div>
+          <div v-if="displayError" class="hf-error">{{ displayError }}</div>
 
           <!-- 现有转发列表 -->
           <div class="hf-list-title">
             {{ t('hostForwards.listTitle') }}
             <span class="hf-list-hint">{{ t('hostForwards.hint') }}</span>
           </div>
-          <div v-if="forwards.length === 0" class="hf-empty">{{ t('fwd.empty') }}</div>
+          <div v-if="displayForwards.length === 0" class="hf-empty">{{ t('fwd.empty') }}</div>
           <div v-else class="hf-list">
-            <div v-for="f in forwards" :key="f._k" class="hf-item">
+            <div v-for="f in displayForwards" :key="f._k" class="hf-item">
               <span class="hf-item-kind" :class="'kind-' + f.kind">{{ f.kind }}</span>
               <span class="hf-item-spec">{{ f.bind }}<template v-if="f.target"> → {{ f.target }}</template></span>
               <span
@@ -75,7 +76,7 @@
                 <input
                   type="checkbox"
                   :checked="f.enabled !== false"
-                  :disabled="busy"
+                  :disabled="displayBusy"
                   @change="toggle(f)"
                 />
                 <span class="hf-toggle-track"><span class="hf-toggle-thumb"></span></span>
@@ -86,8 +87,8 @@
         </div>
 
         <div class="hf-footer">
-          <button class="btn-ghost" :disabled="busy" @click="close">{{ t('common.cancel') }}</button>
-          <button class="btn-primary" :disabled="busy" @click="save">{{ t('common.save') }}</button>
+          <button class="btn-ghost" :disabled="displayBusy" @click="close">{{ t('common.cancel') }}</button>
+          <button class="btn-primary" :disabled="displayBusy" @click="save">{{ t('common.save') }}</button>
         </div>
       </div>
     </div>
@@ -95,19 +96,23 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { listHostForwardStatus, updateHost } from '../utils/api'
 import { t } from '../utils/i18n'
 import { logger } from '../utils/logger'
 import type { Host, HostForward, HostForwardStatus } from '../utils/types'
+import type { SharedForwardsDialog } from '../utils/share-ui'
 
 const props = defineProps<{
     host: Host
+    readOnly?: boolean
+    sharedState?: SharedForwardsDialog | null
 }>()
 
 const emit = defineEmits<{
     (e: 'close'): void
     (e: 'saved'): void
+    (e: 'share-state', state: SharedForwardsDialog): void
 }>()
 
 // 本地行模型:HostForward + 临时 key(仅用于 v-for 与删除定位,保存时剔除)
@@ -125,6 +130,27 @@ const bind = ref('')
 const target = ref('')
 const busy = ref(false)
 const formError = ref('')
+const displayKind = computed({
+    get: () => props.readOnly ? (props.sharedState?.kind ?? 'local') : kind.value,
+    set: (value: string) => {
+        if (!props.readOnly && (value === 'local' || value === 'remote' || value === 'dynamic')) kind.value = value
+    },
+})
+const displayBind = computed({
+    get: () => props.readOnly ? (props.sharedState?.bind ?? '') : bind.value,
+    set: (value: string) => { if (!props.readOnly) bind.value = value },
+})
+const displayTarget = computed({
+    get: () => props.readOnly ? (props.sharedState?.target ?? '') : target.value,
+    set: (value: string) => { if (!props.readOnly) target.value = value },
+})
+const displayBusy = computed(() => props.readOnly ? !!props.sharedState?.busy : busy.value)
+const displayError = computed(() => props.readOnly ? (props.sharedState?.hasError ? t('common.error') : '') : formError.value)
+const displayForwards = computed<ForwardRow[]>(() => props.readOnly
+    ? (props.sharedState?.rows ?? []).map((row, index) => ({
+        _k: index, kind: row.kind, bind: row.bind, target: row.target, enabled: row.enabled,
+    }))
+    : forwards.value)
 
 // 运行时状态:打开期间轮询(常驻转发由服务端独立连接承载,ADR-0007 Step B)
 const statuses = ref<HostForwardStatus[]>([])
@@ -135,17 +161,32 @@ function rowKey(kindV: string, bindV: string, targetV?: string): string {
 }
 
 function statusOf(f: ForwardRow): string {
+    if (props.readOnly) return props.sharedState?.rows[f._k]?.status ?? 'pending'
     if (f.enabled === false) return 'disabled'
     const st = statuses.value.find((s) => rowKey(s.kind, s.bind, s.target) === rowKey(f.kind, f.bind, f.target))
     return st?.status || 'pending'
 }
 
 function errorOf(f: ForwardRow): string {
+    if (props.readOnly) return ''
     const st = statuses.value.find((s) => rowKey(s.kind, s.bind, s.target) === rowKey(f.kind, f.bind, f.target))
     return st?.error || ''
 }
 
+watch([kind, bind, target, forwards, statuses, busy, formError], () => {
+    if (props.readOnly) return
+    emit('share-state', {
+        kind: kind.value, bind: bind.value, target: target.value,
+        rows: forwards.value.map((f) => ({
+            kind: f.kind, bind: f.bind, target: f.target || '',
+            enabled: f.enabled !== false, status: statusOf(f),
+        })),
+        busy: busy.value, hasError: !!formError.value,
+    })
+}, { immediate: true, deep: true })
+
 async function pollStatus() {
+    if (props.readOnly) return
     try {
         statuses.value = await listHostForwardStatus(props.host.id)
     } catch {
@@ -154,6 +195,7 @@ async function pollStatus() {
 }
 
 onMounted(() => {
+    if (props.readOnly) return
     pollStatus()
     pollTimer = setInterval(pollStatus, 5000)
 })
@@ -163,10 +205,12 @@ onUnmounted(() => {
 })
 
 function toggle(f: ForwardRow) {
+    if (props.readOnly) return
     f.enabled = f.enabled === false // 当前停用 → 启用
 }
 
 function add() {
+    if (props.readOnly) return
     const b = bind.value.trim()
     const tgt = target.value.trim()
     if (!b || (kind.value !== 'dynamic' && !tgt)) {
@@ -187,12 +231,13 @@ function add() {
 }
 
 function remove(k: number) {
+    if (props.readOnly) return
     forwards.value = forwards.value.filter((f) => f._k !== k)
 }
 
 // 保存:整字段替换 PUT /api/hosts/{id}(与 HostFormModal 同一契约)
 async function save() {
-    if (busy.value) return
+    if (props.readOnly || busy.value) return
     busy.value = true
     formError.value = ''
     try {
@@ -214,7 +259,7 @@ async function save() {
 }
 
 function close() {
-    emit('close')
+    if (!props.readOnly) emit('close')
 }
 </script>
 

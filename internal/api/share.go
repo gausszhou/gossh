@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"log"
@@ -15,32 +16,31 @@ import (
 	"github.com/coder/websocket"
 )
 
-// 分享(Share):把一个会话的画面经 WebRTC 单向发给一个观看者。
+// 分享(Share):将发布方的应用与终端状态单向中继给一位只读观看者。
 //
-// 服务端只做信令中继(把 SDP/ICE 原样转给对端),媒体流走两个浏览器
-// 之间的 P2P 直连;不配置 STUN/TURN,只交换主机候选(同机/局域网)。
+// 发布方发送经过筛选的快照和更新,服务端校验协议并中继给观看页。
+// 不使用 WebRTC,观看者不附着会话,发布方仍可正常操作。
 //
 // 安全姿态:
 //   - 创建与发布方走访问令牌;观看方只凭一次性分享码(128 位随机,
 //     单次有效、默认 5 分钟过期,过期后只能重新发起分享)。
 //   - 分享码只出现在 URL 片段与 WS 查询串里,不进服务端日志(访问
 //     日志只记 Path)。
-//   - 信令连接先过 --ws-origin 正则(若配置),再过 coder/websocket 的默认
-//     同源 Origin 校验。
-//   - 观看方没有访问令牌,能做的只有接收一路视频。
+//   - /share/watch 先过 --ws-origin 正则(若配置),再接受连接。
+//   - 观看方没有访问令牌,只能接收状态,不能向会话输入。
 
 const (
 	// defaultShareTTL 是分享码的等待有效期:这段时间内没有观看者连上,
-	// 分享自动结束。观看者连上之后分享一直持续到任一方断开。
+	// 分享自动结束。观看者断线后允许在短时间内恢复。
 	defaultShareTTL = 5 * time.Minute
 
-	// shareSignalReadLimit 是信令消息的上限。SDP 通常几 KB,给足余量;
-	// 信令只是文本,不需要终端输出那样的 16MB。
-	shareSignalReadLimit = 256 << 10
+	// shareReadLimit 是分享通道单条消息的字节上限。
+	shareReadLimit = 64 << 10
 
-	// shareViewerJoined 是服务端发给发布方的控制消息:观看方已连上,
-	// 可以开始发 offer 了。
-	shareViewerJoined = `{"type":"viewer-joined"}`
+	// shareWriteTimeout 防止慢速观看端无限阻塞分享处理协程。
+	shareWriteTimeout = 10 * time.Second
+
+	shareResumeTTL = 30 * time.Second
 )
 
 // maxActiveShares 同时进行中的分享上限。分享数量本来很少,这个上限只是
@@ -124,7 +124,7 @@ func (r *shareRegistry) claimViewer(code string) *share {
 			continue
 		}
 		s.mu.Lock()
-		usable := !s.closed && s.viewer == nil && !s.viewerClaimed && now.Before(s.expiresAt)
+		usable := !s.closed && !s.used && s.viewer == nil && !s.viewerClaimed && now.Before(s.expiresAt)
 		if usable {
 			s.viewerClaimed = true
 			found = s
@@ -132,6 +132,27 @@ func (r *shareRegistry) claimViewer(code string) *share {
 		s.mu.Unlock()
 	}
 	return found
+}
+
+func (r *shareRegistry) claimResume(token string) *share {
+	if token == "" {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, s := range r.shares {
+		s.mu.Lock()
+		ok := !s.closed && s.used && s.resume != "" &&
+			subtle.ConstantTimeCompare([]byte(s.resume), []byte(token)) == 1 &&
+			s.viewer == nil && !s.viewerClaimed && time.Now().Before(s.resumeUntil)
+		if ok {
+			s.viewerClaimed = true
+			s.mu.Unlock()
+			return s
+		}
+		s.mu.Unlock()
+	}
+	return nil
 }
 
 func (r *shareRegistry) remove(id string, s *share) {
@@ -142,7 +163,7 @@ func (r *shareRegistry) remove(id string, s *share) {
 	r.mu.Unlock()
 }
 
-// share 是一次分享的信令会话:一个发布方、一个观看方。
+// share 是一次分享:一个发布方状态连接、一个观看方输出流。
 type share struct {
 	id        string
 	code      string
@@ -153,14 +174,18 @@ type share struct {
 	publisher     *websocket.Conn
 	viewer        *websocket.Conn
 	viewerClaimed bool // 分享码已被某个观看握手预占(见 claimViewer)
+	used          bool
+	resume        string
+	resumeUntil   time.Time
+	generation    uint64
+	ready         bool
 	closed        bool
 	// notified 记录"已通知发布方观看者就位"。两侧 attach 谁先谁后不确定,
-	// 两边都要在对方就位时补发通知,但只能发一次 —— 否则发布方会收到
-	// 两条 viewer-joined,把第二条当成信令读。
+	// 两边都要在对方就位时补发通知,但只能发一次。
 	notified bool
 }
 
-// attachPublisher 登记发布方的信令连接。同一分享只允许一条发布连接。
+// attachPublisher 登记发布方的状态连接。同一分享只允许一条发布连接。
 func (s *share) attachPublisher(conn *websocket.Conn) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -171,15 +196,21 @@ func (s *share) attachPublisher(conn *websocket.Conn) bool {
 	return true
 }
 
-// attachViewer 登记观看方的信令连接。观看位必须已被 claimViewer 预占;
+// attachViewer 登记观看方的输出连接。观看位必须已被 claimViewer 预占;
 // 成功之后分享码已消费,不会再被匹配。
 func (s *share) attachViewer(conn *websocket.Conn) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.viewer != nil || !s.viewerClaimed || !time.Now().Before(s.expiresAt) {
+	if s.closed || s.viewer != nil || !s.viewerClaimed ||
+		(!s.used && !time.Now().Before(s.expiresAt)) ||
+		(s.used && !time.Now().Before(s.resumeUntil)) {
 		return false
 	}
 	s.viewer = conn
+	s.viewerClaimed = false
+	s.used = true
+	s.ready = false
+	s.generation++
 	return true
 }
 
@@ -193,56 +224,24 @@ func (s *share) releaseViewerClaim() {
 	s.mu.Unlock()
 }
 
-func (s *share) viewerConn() *websocket.Conn {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.viewer
-}
-
-func (s *share) publisherConn() *websocket.Conn {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.publisher
-}
-
-// notifyViewerJoined 告诉发布方观看方已经就位。发布方收到后才创建
-// RTCPeerConnection 并发出 offer —— 提前发 offer 会找不到对端。
+// notifyViewerJoined 告诉发布方观看方已经就位,UI 可从"等待"切到"已连接"。
 func (s *share) notifyViewerJoined() {
 	s.mu.Lock()
-	if s.notified || s.closed || s.publisher == nil || s.viewer == nil {
+	if s.notified || s.closed || s.publisher == nil || s.viewer == nil || !s.ready {
 		s.mu.Unlock()
 		return
 	}
 	s.notified = true
 	pub := s.publisher
+	generation := s.generation
 	s.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := pub.Write(ctx, websocket.MessageText, []byte(shareViewerJoined)); err != nil {
+	msg, _ := json.Marshal(map[string]interface{}{"v": 1, "type": "viewer-ready", "generation": generation})
+	if err := pub.Write(ctx, websocket.MessageText, msg); err != nil {
 		// 发布方已经走了:结束这次分享,观看方会随之断开。
 		s.end()
-	}
-}
-
-// relay 把 conn 收到的信令原样转发给对端,直到连接断开或分享结束。
-// 服务端不理解 SDP/ICE 的内容,只做中继。
-func (s *share) relay(ctx context.Context, conn *websocket.Conn, peer func() *websocket.Conn) {
-	defer s.end()
-	for {
-		typ, data, err := conn.Read(ctx)
-		if err != nil {
-			return
-		}
-		to := peer()
-		if to == nil {
-			// 对端还没连上:丢掉。发布方在 viewer-joined 之前不发信令,
-			// 观看方在收到 offer 之前也不发。
-			continue
-		}
-		if err := to.Write(ctx, typ, data); err != nil {
-			return
-		}
 	}
 }
 
@@ -250,14 +249,20 @@ func (s *share) relay(ctx context.Context, conn *websocket.Conn, peer func() *we
 // 双方都连上之后,分享持续到任一方断开。
 func (s *share) expire() {
 	s.mu.Lock()
-	waiting := !s.closed && (s.viewer == nil || s.publisher == nil)
-	s.mu.Unlock()
-	if waiting {
-		s.end()
+	if s.closed || s.used {
+		s.mu.Unlock()
+		return
 	}
+	s.closed = true
+	pub, view := s.publisher, s.viewer
+	s.publisher, s.viewer = nil, nil
+	s.mu.Unlock()
+	s.registry.remove(s.id, s)
+	closeShareConn(pub)
+	closeShareConn(view)
 }
 
-// end 结束分享:关闭两侧信令连接并从注册表移除。可重复调用。
+// end 结束分享:关闭两侧连接并从注册表移除。可重复调用。
 func (s *share) end() {
 	s.mu.Lock()
 	if s.closed {
@@ -300,8 +305,8 @@ func (server *Server) shareTTLOrDefault() time.Duration {
 	return defaultShareTTL
 }
 
-// handleCreateShare implements POST /api/shares: 新建一次分享,返回内部 id
-// 与给观看者的一次性分享码。
+// handleCreateShare implements POST /api/shares: 为指定会话新建一次分享,
+// 返回内部 id 与给观看者的一次性分享码。
 func (server *Server) handleCreateShare(w http.ResponseWriter, r *http.Request) {
 	s, err := server.shares.create(server.shareTTLOrDefault())
 	if err != nil {
@@ -331,65 +336,167 @@ func (server *Server) handleDeleteShare(w http.ResponseWriter, r *http.Request) 
 }
 
 // handleSharePublish implements GET /share/publish?id=... (需要访问令牌):
-// 发布方的信令连接。
+// 发布方发送经过校验的状态，断开时结束分享。
 func (server *Server) handleSharePublish(w http.ResponseWriter, r *http.Request) {
 	s := server.shares.byID(r.URL.Query().Get("id"))
 	if s == nil {
 		http.Error(w, "share not found", http.StatusNotFound)
 		return
 	}
-	server.serveShareSignaling(w, r, s, "publisher", s.attachPublisher, s.viewerConn, nil)
-}
-
-// handleShareWatch implements GET /share/watch?code=... (只看一次性分享码):
-// 观看方的信令连接。观看方没有任何访问令牌。
-func (server *Server) handleShareWatch(w http.ResponseWriter, r *http.Request) {
-	s := server.shares.claimViewer(r.URL.Query().Get("code"))
-	if s == nil {
-		http.Error(w, "share not found or expired", http.StatusNotFound)
-		return
-	}
-	server.serveShareSignaling(w, r, s, "viewer", s.attachViewer, s.publisherConn, s.releaseViewerClaim)
-}
-
-// serveShareSignaling 是发布方与观看方共用的信令握手与中继:
-// ws-origin 校验 → Accept → 登记连接 → 通知发布方 → 原样转发信令。
-// cleanup 在握手/登记失败时归还本次预占(发布方传 nil)。
-func (server *Server) serveShareSignaling(
-	w http.ResponseWriter,
-	r *http.Request,
-	s *share,
-	role string,
-	attach func(*websocket.Conn) bool,
-	peer func() *websocket.Conn,
-	cleanup func(),
-) {
 	if !server.checkWSOrigin(w, r) {
-		if cleanup != nil {
-			cleanup()
-		}
 		return
 	}
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
-		log.Printf("Failed to accept share signaling %s from %s: %s", role, r.RemoteAddr, err)
-		if cleanup != nil {
-			cleanup()
-		}
+		log.Printf("Failed to accept share publisher from %s: %s", r.RemoteAddr, err)
 		return
 	}
-	conn.SetReadLimit(shareSignalReadLimit)
+	conn.SetReadLimit(shareReadLimit)
 	defer conn.CloseNow()
 
-	if !attach(conn) {
-		if cleanup != nil {
-			cleanup()
+	if !s.attachPublisher(conn) {
+		return
+	}
+	defer s.end()
+	s.notifyViewerJoined()
+
+	// 发布方仅向当前已就绪的观看方单向转发状态消息。
+	var validator *shareProtocolValidator
+	for {
+		typ, data, err := conn.Read(r.Context())
+		if err != nil {
+			return
+		}
+		var msg struct {
+			Version    int    `json:"v"`
+			Type       string `json:"type"`
+			Generation uint64 `json:"generation"`
+		}
+		if typ != websocket.MessageText || json.Unmarshal(data, &msg) != nil || msg.Version != 1 {
+			return
+		}
+		s.mu.Lock()
+		view := s.viewer
+		valid := s.ready && msg.Generation == s.generation
+		s.mu.Unlock()
+		if valid && view != nil {
+			if validator == nil || validator.generation != msg.Generation {
+				validator = &shareProtocolValidator{generation: msg.Generation}
+			}
+			if err := validator.accept(data); err != nil {
+				// 不能继续转发无效序列：结束分享，观看者不会提交不完整的快照。
+				return
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), shareWriteTimeout)
+			err = view.Write(ctx, websocket.MessageText, data)
+			cancel()
+			if err != nil {
+				_ = view.CloseNow()
+			}
+		}
+	}
+}
+
+// handleShareWatch implements GET /share/watch?code=... (只看一次性分享码):
+// 观看方只读状态流；观看方没有访问令牌，也不能发送输入。
+func (server *Server) handleShareWatch(w http.ResponseWriter, r *http.Request) {
+	resuming := r.URL.Query().Get("resume") != ""
+	var s *share
+	if resuming {
+		s = server.shares.claimResume(r.URL.Query().Get("resume"))
+	} else {
+		s = server.shares.claimViewer(r.URL.Query().Get("code"))
+	}
+	if s == nil {
+		http.Error(w, "share not found or expired", http.StatusNotFound)
+		return
+	}
+	if !server.checkWSOrigin(w, r) {
+		s.releaseViewerClaim()
+		return
+	}
+	acceptOpts := &websocket.AcceptOptions{}
+	if server.options.WSCompress {
+		acceptOpts.CompressionMode = websocket.CompressionContextTakeover
+	}
+	conn, err := websocket.Accept(w, r, acceptOpts)
+	if err != nil {
+		log.Printf("Failed to accept share viewer from %s: %s", r.RemoteAddr, err)
+		s.releaseViewerClaim()
+		return
+	}
+	conn.SetReadLimit(shareReadLimit)
+	defer conn.CloseNow()
+
+	if !s.attachViewer(conn) {
+		s.releaseViewerClaim()
+		return
+	}
+	defer s.detachViewer(conn)
+	s.mu.Lock()
+	if !resuming {
+		s.resume, err = randomHexBytes(16)
+	}
+	token := s.resume
+	s.mu.Unlock()
+	if err != nil {
+		s.end()
+		return
+	}
+	welcome, _ := json.Marshal(map[string]interface{}{"v": 1, "type": "welcome", "resume": token, "resumed": resuming})
+	ctx, cancel := context.WithTimeout(r.Context(), shareWriteTimeout)
+	err = conn.Write(ctx, websocket.MessageText, welcome)
+	cancel()
+	if err != nil {
+		return
+	}
+	typ, data, err := conn.Read(r.Context())
+	var ready struct {
+		Version int    `json:"v"`
+		Type    string `json:"type"`
+	}
+	if err != nil || typ != websocket.MessageText || shareDecodeExact(data, &ready, "v", "type") != nil || ready.Version != 1 || ready.Type != "ready" {
+		return
+	}
+	s.mu.Lock()
+	s.ready = true
+	s.mu.Unlock()
+	s.notifyViewerJoined()
+	for {
+		// 不接收观看者输入或其他应用消息。
+		if _, _, err := conn.Read(r.Context()); err != nil {
+			return
 		}
 		return
 	}
-	// 对端可能先到(链接被提前打开 / 发布方先连):立即通知发布方可以发 offer。
-	s.notifyViewerJoined()
-	s.relay(r.Context(), conn, peer)
+}
+
+func (s *share) detachViewer(conn *websocket.Conn) {
+	s.mu.Lock()
+	if s.closed || s.viewer != conn {
+		s.mu.Unlock()
+		return
+	}
+	s.viewer = nil
+	s.ready = false
+	s.notified = false
+	gen := s.generation
+	s.resumeUntil = time.Now().Add(shareResumeTTL)
+	s.mu.Unlock()
+	time.AfterFunc(shareResumeTTL, func() {
+		s.mu.Lock()
+		expired := !s.closed && s.viewer == nil && s.generation == gen && !time.Now().Before(s.resumeUntil)
+		if expired {
+			s.closed = true
+			pub := s.publisher
+			s.publisher = nil
+			s.mu.Unlock()
+			s.registry.remove(s.id, s)
+			closeShareConn(pub)
+			return
+		}
+		s.mu.Unlock()
+	})
 }
 
 // handleSharePage serves the viewer page at GET /share. It is the same

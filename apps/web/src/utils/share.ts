@@ -1,22 +1,28 @@
-// 屏幕分享(WebRTC):发布方用 getDisplayMedia 捕获当前标签页,把视频轨
-// 单向发给观看方。媒体走两个浏览器之间的 P2P 直连(只有主机候选,
-// 不配 STUN/TURN —— 同机与局域网可用,跨 NAT 连不上);gossh 服务端
-// 只做信令中继,见 internal/api/share.go。
+// 屏幕分享的链接与地址辅助函数。状态同步协议见 share-sync.ts。
 //
-// 这里的纯函数(信令 URL 拼装、控制消息判定)在 Node 单测里直接验证。
+// 这里的纯函数(信令 URL 拼装、控制消息判定、下行帧解析)在 Node 单测里
+// 直接验证。
 
 // 服务端在观看方就位后发给发布方的控制消息(JSON 文本)。
 export interface ViewerJoinedMessage {
     type: 'viewer-joined'
 }
 
-// 一条信令文本的形态(发布方的 offer/候选、观看方的 answer/候选)。
-export interface ShareSignal {
-    sdp?: RTCSessionDescriptionInit
-    candidate?: RTCIceCandidateInit
+// /share/watch 下行二进制帧:1 字节类型 + 负载。
+export const SHARE_FRAME_OUTPUT = 0x31 // '1' 原始终端输出
+export const SHARE_FRAME_SIZE = 0x73 // 's' 终端尺寸 JSON
+
+export interface ShareFrame {
+    type: number
+    payload: Uint8Array
 }
 
-// isViewerJoined 判断一条信令文本是不是"观看方已就位"控制消息。
+export interface ShareSize {
+    columns: number
+    rows: number
+}
+
+// isViewerJoined 判断一条文本消息是不是"观看方已就位"控制消息。
 export function isViewerJoined(data: string): boolean {
     try {
         const msg = JSON.parse(data)
@@ -26,13 +32,29 @@ export function isViewerJoined(data: string): boolean {
     }
 }
 
-// parseShareSignal 解析一条信令文本;不是 JSON 对象时返回 null。
-export function parseShareSignal(data: string): ShareSignal | null {
+// decodeShareFrame 解析一条下行二进制帧;空帧返回 null。
+export function decodeShareFrame(data: ArrayBuffer | Uint8Array): ShareFrame | null {
+    const bytes = data instanceof Uint8Array ? data : new Uint8Array(data)
+    if (bytes.length === 0) return null
+    return { type: bytes[0], payload: bytes.subarray(1) }
+}
+
+// parseShareSize 解析尺寸帧负载;字段不合法返回 null。
+export function parseShareSize(payload: Uint8Array): ShareSize | null {
     try {
-        const msg = JSON.parse(data)
-        if (msg && typeof msg === 'object') return msg as ShareSignal
+        const text = new TextDecoder().decode(payload)
+        const msg = JSON.parse(text)
+        if (
+            msg &&
+            Number.isInteger(msg.columns) &&
+            Number.isInteger(msg.rows) &&
+            msg.columns >= 2 &&
+            msg.rows >= 2
+        ) {
+            return { columns: msg.columns, rows: msg.rows }
+        }
     } catch {
-        // 非 JSON 文本:不是信令
+        // 非 JSON 或损坏的尺寸帧:忽略
     }
     return null
 }
@@ -50,18 +72,19 @@ export function shareCodeFromHash(hash: string): string {
     return m ? m[1].toLowerCase() : ''
 }
 
-// signalingURL 拼出信令 WebSocket 地址。参数用 URLSearchParams 编码,
+// signalingURL 拼出分享通道 WebSocket 地址。参数用 URLSearchParams 编码,
 // 观看方的分享码与发布方的 id 都只出现在查询串里。
 export function signalingURL(
     protocol: string,
     host: string,
     role: 'publish' | 'watch',
-    param: { id?: string; code?: string; token?: string },
+    param: { id?: string; code?: string; token?: string; resume?: string },
 ): string {
     const scheme = protocol === 'https:' ? 'wss:' : 'ws:'
     const q = new URLSearchParams()
     if (param.id) q.set('id', param.id)
     if (param.code) q.set('code', param.code)
+    if (param.resume) q.set('resume', param.resume)
     if (param.token) q.set('token', param.token)
     return `${scheme}//${host}/share/${role}?${q.toString()}`
 }

@@ -11,15 +11,19 @@ import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { WebglAddon } from '@xterm/addon-webgl'
 import { ImageAddon } from '@xterm/addon-image'
+import { SerializeAddon } from '@xterm/addon-serialize'
 import '@xterm/xterm/css/xterm.css'
 import { currentTheme, onThemeChange, type Theme } from '../utils/theme'
 import { useXTermClipboard, loadClipboardAddon, copyToClipboard } from '../utils/clipboard'
 import { installImagePaste } from '../utils/image-paste'
+import { sharedTerminals, type SharedTerminalSource, type SharedTerminalSnapshot } from '../utils/share-terminals'
 
 const props = defineProps<{
     // 使用 DOM 渲染器而非 WebGL:图形协议图片(image addon)在 DOM
     // 渲染器下以 img 元素渲染,截图/合成最稳(capture 渲染页用)。
     domRenderer?: boolean
+    // 仅正常会话终端注册；capture 视图和其他终端不参与分享。
+    shareSessionId?: string
     // 把浏览器粘贴的图片暂存到会话运行的位置并返回其绝对路径。没有提供时
     // 保持原生行为(剪贴板里的图片会被 xterm 忽略)。由 TerminalPane 注入,
     // 终端组件本身不依赖会话 API。
@@ -55,6 +59,24 @@ let disposeImagePaste: (() => void) | null = null
 let hoveredLink: string | null = null
 // 连续右键多个链接时,只让最后一次复制的结果弹提示,避免旧 Promise 覆盖新提示。
 let linkCopySeq = 0
+let unregisterShare: (() => void) | null = null
+let shareSource: SharedTerminalSource | null = null
+let shareDisposed = false
+const pendingShareCaptures = new Set<(error: Error) => void>()
+let shareViewport: HTMLElement | null = null
+let shareScrollFrame = 0
+
+// xterm 的 viewport DOM 滚动会抑制其公开 onScroll 事件；在浏览器完成
+// 滚动处理后补发变更，捕获时才能读取更新后的 viewportY。
+function onShareViewportScroll() {
+  if (shareScrollFrame) return
+  shareScrollFrame = requestAnimationFrame(() => {
+    shareScrollFrame = 0
+    if (props.shareSessionId && shareSource) {
+      sharedTerminals.changed(props.shareSessionId, shareSource)
+    }
+  })
+}
 
 // 终端内部配色跟随亮/暗主题(与页面 CSS 变量一致)。暗色终端面取
 // #0c0c0c(Windows Terminal Campbell 底色),比编辑器面 #1f1f1f 更深。
@@ -80,6 +102,7 @@ function terminalTheme(theme: Theme): Record<string, string> {
 
 onMounted(() => {
   term = new XTerminal({
+    allowProposedApi: true,
     cursorBlink: true,
     // 失焦时仍以实心块显示光标:默认 outline 在 WebGL 渲染器下可能不绘制,
     // 表现就是“光标看不见”;block 无论聚焦与否都稳定渲染。
@@ -135,6 +158,46 @@ onMounted(() => {
 
   term.open(terminalEl.value!)
 
+  if (props.shareSessionId) {
+    const serializer = new SerializeAddon()
+    term.loadAddon(serializer)
+    shareDisposed = false
+    const id = props.shareSessionId
+    const source: SharedTerminalSource = {
+      capture: () => new Promise<SharedTerminalSnapshot>((resolve, reject) => {
+        if (shareDisposed) {
+          reject(new Error('terminal disposed'))
+          return
+        }
+        const fail = (error: Error) => reject(error)
+        pendingShareCaptures.add(fail)
+        // write 的回调在此前排队的输出全部解析后执行；在同一回调中
+        // 同步序列化，避免把已解析输出又作为后续状态重复。
+        term.write('', () => {
+          if (!pendingShareCaptures.delete(fail) || shareDisposed) return
+          try {
+            const buffer = term.buffer.active
+            resolve({
+              columns: term.cols,
+              rows: term.rows,
+              scrollOffset: Math.min(1000, Math.max(0, buffer.baseY - buffer.viewportY)),
+              serialized: serializer.serialize({ scrollback: 1000 }),
+            })
+          } catch (err) {
+            reject(err)
+          }
+        })
+      }),
+    }
+    shareSource = source
+    unregisterShare = sharedTerminals.register(id, source)
+    const changed = () => sharedTerminals.changed(id, source)
+    term.onResize(changed)
+    term.onScroll(changed)
+    shareViewport = term.element?.querySelector<HTMLElement>('.xterm-viewport') ?? null
+    shareViewport?.addEventListener('scroll', onShareViewportScroll)
+  }
+
   const el = terminalEl.value!
   el.addEventListener('contextmenu', onTerminalContextMenu, true)
   el.addEventListener('mouseleave', clearHoveredLink)
@@ -187,6 +250,16 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  shareDisposed = true
+  shareViewport?.removeEventListener('scroll', onShareViewportScroll)
+  shareViewport = null
+  if (shareScrollFrame) cancelAnimationFrame(shareScrollFrame)
+  shareScrollFrame = 0
+  unregisterShare?.()
+  unregisterShare = null
+  shareSource = null
+  for (const fail of pendingShareCaptures) fail(new Error('terminal disposed during snapshot'))
+  pendingShareCaptures.clear()
   if (resizeHandler) window.removeEventListener('resize', resizeHandler)
   resizeObserver?.disconnect()
   resizeObserver = null
@@ -261,7 +334,11 @@ function info() {
 }
 
 function write(data: Uint8Array) {
-  term?.write(data)
+  term?.write(data, () => {
+    if (props.shareSessionId && shareSource) {
+      sharedTerminals.changed(props.shareSessionId, shareSource)
+    }
+  })
 }
 
 function setWindowTitle(title: string) {
@@ -292,6 +369,9 @@ function onWriteParsed(callback: () => void): (() => void) | undefined {
 
 function reset() {
   term?.clear()
+  if (props.shareSessionId && shareSource) {
+    sharedTerminals.changed(props.shareSessionId, shareSource)
+  }
 }
 
 // focus 把键盘焦点交给 xterm 的输入区;激活/创建会话后由上层调用,

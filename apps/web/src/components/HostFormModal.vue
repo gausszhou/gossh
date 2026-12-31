@@ -3,6 +3,7 @@
     <div
       v-if="open"
       class="modal-overlay"
+      :inert="readOnly || undefined"
       role="dialog"
       aria-modal="true"
       @mousedown.self="close"
@@ -61,13 +62,13 @@
             </label>
           </div>
 
-          <div v-if="formError" class="form-error">{{ formError }}</div>
+          <div v-if="displayError" class="form-error">{{ displayError }}</div>
         </div>
 
         <div class="modal-footer">
           <button class="btn-secondary" @click="close">{{ t('common.cancel') }}</button>
-          <button class="btn-primary" :disabled="saving" @click="save">
-            {{ saving ? t('common.loading') : t('common.save') }}
+          <button class="btn-primary" :disabled="displaySaving" @click="save">
+            {{ displaySaving ? t('common.loading') : t('common.save') }}
           </button>
         </div>
       </div>
@@ -81,17 +82,21 @@ import { createHost, updateHost, APIError } from '../utils/api'
 import { t } from '../utils/i18n'
 import { logger } from '../utils/logger'
 import type { CredentialKind, Host } from '../utils/types'
+import type { SharedHostForm } from '../utils/share-ui'
 
 const props = defineProps<{
     open: boolean
     // null = 新建;非空 = 编辑
     host: Host | null
     hosts: Host[]
+    readOnly?: boolean
+    sharedState?: SharedHostForm | null
 }>()
 
 const emit = defineEmits<{
     (e: 'close'): void
     (e: 'saved'): void
+    (e: 'share-state', state: SharedHostForm | null): void
 }>()
 
 const kinds: CredentialKind[] = ['default', 'key', 'agent', 'password']
@@ -100,7 +105,7 @@ function kindLabel(k: CredentialKind): string {
     return (t(`host.cred${k[0].toUpperCase()}${k.slice(1)}`) as string) || k
 }
 
-const isEdit = computed(() => !!props.host)
+const isEdit = computed(() => props.readOnly ? !!props.sharedState?.edit : !!props.host)
 
 interface Draft {
     name: string
@@ -127,6 +132,24 @@ function emptyDraft(): Draft {
 const draft = ref<Draft>(emptyDraft())
 const saving = ref(false)
 const formError = ref('')
+const displayError = computed(() => props.readOnly
+    ? (props.sharedState?.errorKey ? t(props.sharedState.errorKey) : '')
+    : formError.value)
+const displaySaving = computed(() => props.readOnly ? !!props.sharedState?.saving : saving.value)
+
+// 只导出允许观看的普通字段；密码和私钥路径本身绝不离开组件。
+watch([() => props.open, draft, saving, formError], ([open, value, busy, error]) => {
+    if (props.readOnly) return
+    emit('share-state', open ? {
+        edit: isEdit.value, name: value.name, address: value.address,
+        port: value.port ?? null, user: value.user, credentialKind: value.credential.kind,
+        keyPresent: !!value.credential.key_path, passwordPresent: !!value.password,
+        savePassword: value.savePassword,
+        saving: busy,
+        errorKey: !error ? '' : error === t('hostForm.required') ? 'hostForm.required'
+            : error === t('hostForm.portInvalid') ? 'hostForm.portInvalid' : 'common.error',
+    } : null)
+}, { deep: true, immediate: true })
 
 // 打开时:新建 → 空表单;编辑 → 回填
 watch(
@@ -154,17 +177,29 @@ watch(
     },
 )
 
+watch([() => props.open, () => props.sharedState], ([open, state]) => {
+    if (!props.readOnly || !open || !state) return
+    const kind = kinds.includes(state.credentialKind as CredentialKind)
+        ? state.credentialKind as CredentialKind : 'default'
+    draft.value = {
+        name: state.name, address: state.address, port: state.port ?? undefined,
+        user: state.user, credential: { kind, key_path: state.keyPresent ? '••••••' : '' },
+        password: state.passwordPresent ? '••••••' : '', savePassword: state.savePassword,
+    }
+}, { immediate: true, deep: true })
+
 function setKind(k: CredentialKind) {
+    if (props.readOnly) return
     draft.value.credential.kind = k
 }
 
 function close() {
-    if (!saving.value) emit('close')
+    if (!props.readOnly && !saving.value) emit('close')
 }
 
 // 保存:校验 → POST(新建)/ PUT(编辑,整字段替换)
 async function save() {
-    if (saving.value) return
+    if (props.readOnly || saving.value) return
     const d = draft.value
 
     if (!d.name.trim() || !d.address.trim() || !d.user.trim()) {

@@ -2,7 +2,7 @@
   <!-- 设置抽屉(右上角 ⚙ 按钮打开):
        收纳访问令牌、已知主机密钥、主题切换、界面语言与页面标题;
        模态机制(遮罩/焦点陷阱/Esc)在 SideDrawer -->
-  <SideDrawer :label="t('settings.title')" width="440px" @close="close" @escape="close">
+  <SideDrawer :label="t('settings.title')" width="440px" :read-only="readOnly" @close="close" @escape="close">
     <div class="settings-header">
       <span class="settings-title">{{ t('settings.title') }}</span>
       <button class="settings-close" :title="t('settings.close')" @click="close">✕</button>
@@ -16,7 +16,7 @@
           <input
             class="token-input"
             type="text"
-            :value="token"
+            :value="displayToken"
             readonly
             spellcheck="false"
             @focus="(e) => (e.target as HTMLInputElement).select()"
@@ -31,10 +31,10 @@
           {{ t('settings.knownHosts') }}
           <button class="kh-refresh" :title="t('common.refresh')" @click="loadKnownHosts">⟳</button>
         </div>
-        <div v-if="knownHostsLoading" class="kh-empty">{{ t('common.loading') }}</div>
-        <div v-else-if="knownHosts.length === 0" class="kh-empty">{{ t('settings.knownHostsEmpty') }}</div>
+        <div v-if="displayKnownHostsLoading" class="kh-empty">{{ t('common.loading') }}</div>
+        <div v-else-if="displayKnownHosts.length === 0" class="kh-empty">{{ t('settings.knownHostsEmpty') }}</div>
         <div v-else class="kh-list">
-          <div v-for="kh in knownHosts" :key="kh.addr" class="kh-item">
+          <div v-for="kh in displayKnownHosts" :key="kh.addr" class="kh-item">
             <div class="kh-main">
               <span class="kh-addr" :title="kh.addr">{{ kh.addr }}</span>
               <span class="kh-fp" :title="kh.key_type">{{ kh.fingerprint }}</span>
@@ -42,7 +42,7 @@
             <button class="kh-del" :title="t('settings.forget')" @click="forget(kh.addr)">✕</button>
           </div>
         </div>
-        <div v-if="knownHostsError" class="kh-error">{{ knownHostsError }}</div>
+        <div v-if="displayKnownHostsError" class="kh-error">{{ displayKnownHostsError }}</div>
       </div>
 
       <!-- 主题:跟随系统(默认)/ 深色 / 浅色 -->
@@ -51,7 +51,7 @@
         <div class="settings-options">
           <button
             class="option-btn"
-            :class="{ active: draftTheme === 'system' }"
+            :class="{ active: displayTheme === 'system' }"
             data-autofocus
             @click="selectTheme('system')"
           >
@@ -74,17 +74,17 @@
           </button>
           <button
             class="option-btn"
-            :class="{ active: draftTheme === 'dark' }"
+            :class="{ active: displayTheme === 'dark' }"
             @click="selectTheme('dark')"
           >☾ {{ t('settings.dark') }}</button>
           <button
             class="option-btn"
-            :class="{ active: draftTheme === 'light' }"
+            :class="{ active: displayTheme === 'light' }"
             @click="selectTheme('light')"
           >☀ {{ t('settings.light') }}</button>
         </div>
         <!-- 选了"跟随系统"时点明当前系统外观(系统偏好可在系统设置里改) -->
-        <div v-if="draftTheme === 'system'" class="theme-hint">
+        <div v-if="displayTheme === 'system'" class="theme-hint">
           {{ systemResolved === 'light' ? t('settings.light') : t('settings.dark') }}
         </div>
       </div>
@@ -95,12 +95,12 @@
         <div class="settings-options">
           <button
             class="option-btn"
-            :class="{ active: draftLang === 'zh' }"
+            :class="{ active: displayLang === 'zh' }"
             @click="selectLang('zh')"
           >中文</button>
           <button
             class="option-btn"
-            :class="{ active: draftLang === 'en' }"
+            :class="{ active: displayLang === 'en' }"
             @click="selectLang('en')"
           >English</button>
         </div>
@@ -111,7 +111,7 @@
         <div class="settings-label">{{ t('settings.pageTitle') }}</div>
         <div class="title-row">
           <input
-            v-model="titleDraft"
+            v-model="displayTitle"
             class="title-input"
             type="text"
             maxlength="200"
@@ -119,27 +119,28 @@
             @keydown.enter="confirm"
           />
         </div>
-        <div v-if="titleStatus" class="title-status" :class="titleStatusOk ? 'title-ok' : 'title-err'">
-          {{ titleStatus }}
+        <div v-if="displayTitleStatus" class="title-status" :class="displayTitleStatusOk ? 'title-ok' : 'title-err'">
+          {{ displayTitleStatus }}
         </div>
       </div>
     </div>
 
     <!-- 底部动作条:确定才提交(主题/语言/标题草稿),取消丢弃;已知主机操作即时生效 -->
     <div class="drawer-footer">
-      <button class="btn-secondary" :disabled="saving" @click="close">{{ t('settings.cancel') }}</button>
-      <button class="btn-primary" :disabled="saving" @click="confirm">{{ t('settings.confirm') }}</button>
+      <button class="btn-secondary" :disabled="displaySaving" @click="close">{{ t('settings.cancel') }}</button>
+      <button class="btn-primary" :disabled="displaySaving" @click="confirm">{{ t('settings.confirm') }}</button>
     </div>
   </SideDrawer>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { lang, setLang, t, type Lang } from '../utils/i18n'
 import { getPageTitle, setPageTitle, getToken, listKnownHosts, forgetKnownHost } from '../utils/api'
 import { logger } from '../utils/logger'
 import type { Theme, ThemePreference } from '../utils/theme'
 import type { KnownHost } from '../utils/types'
+import type { SharedSettingsDialog } from '../utils/share-ui'
 import SideDrawer from './SideDrawer.vue'
 
 const props = defineProps<{
@@ -149,6 +150,8 @@ const props = defineProps<{
     resolvedTheme?: Theme
     // 系统当前实际外观(用于草稿选了"跟随系统"时的提示)
     systemTheme?: Theme
+    readOnly?: boolean
+    sharedState?: SharedSettingsDialog | null
 }>()
 
 const emit = defineEmits<{
@@ -157,10 +160,11 @@ const emit = defineEmits<{
     (e: 'theme', theme: ThemePreference): void
     // 页面标题已保存(服务端规范化后的值),App 负责应用 document.title
     (e: 'title-saved', title: string): void
+    (e: 'share-state', state: SharedSettingsDialog): void
 }>()
 
 function close() {
-    emit('close')
+    if (!props.readOnly) emit('close')
 }
 
 // 主题/语言先在本地草稿里选,点"确定"才上报——这样"取消"能整体丢弃,
@@ -169,18 +173,21 @@ const draftTheme = ref<ThemePreference>(props.theme)
 const draftLang = ref<Lang>(lang.value)
 
 function selectTheme(theme: ThemePreference) {
-    draftTheme.value = theme
+    if (!props.readOnly) draftTheme.value = theme
 }
 
 function selectLang(l: Lang) {
-    draftLang.value = l
+    if (!props.readOnly) draftLang.value = l
 }
 
 // 实际生效的外观;调用方未传(如独立使用组件)时按暗色说明
 const resolvedTheme = computed<Theme>(() => props.resolvedTheme ?? 'dark')
-const systemResolved = computed<Theme>(() => props.systemTheme ?? resolvedTheme.value)
+const systemResolved = computed<Theme>(() => props.readOnly ? (props.sharedState?.systemTheme ?? 'dark') : (props.systemTheme ?? resolvedTheme.value))
 
-const token = getToken()
+const token = props.readOnly ? '' : getToken()
+const displayToken = computed(() => props.readOnly ? (props.sharedState?.tokenPresent ? '••••••' : '') : token)
+const displayTheme = computed(() => props.readOnly ? (props.sharedState?.theme ?? 'system') : draftTheme.value)
+const displayLang = computed(() => props.readOnly ? (props.sharedState?.language ?? 'en') : draftLang.value)
 
 // ── 已知主机密钥 ──
 const knownHosts = ref<KnownHost[]>([])
@@ -188,6 +195,7 @@ const knownHostsLoading = ref(false)
 const knownHostsError = ref('')
 
 async function loadKnownHosts() {
+    if (props.readOnly) return
     knownHostsLoading.value = true
     knownHostsError.value = ''
     try {
@@ -200,6 +208,7 @@ async function loadKnownHosts() {
 }
 
 async function forget(addr: string) {
+    if (props.readOnly) return
     if (!window.confirm(t('settings.forgetConfirm'))) return
     try {
         await forgetKnownHost(addr)
@@ -217,10 +226,35 @@ const initialTitle = ref('')
 const saving = ref(false)
 const titleStatus = ref('')
 const titleStatusOk = ref(true)
+const displayKnownHosts = computed<KnownHost[]>(() => props.readOnly
+    ? (props.sharedState?.knownHosts ?? []).map((h) => ({ addr: h.addr, key_type: h.keyType, fingerprint: h.fingerprint, first_seen: 0 }))
+    : knownHosts.value)
+const displayKnownHostsLoading = computed(() => props.readOnly ? !!props.sharedState?.knownHostsLoading : knownHostsLoading.value)
+const displayKnownHostsError = computed(() => props.readOnly ? (props.sharedState?.knownHostsError ? t('common.error') : '') : knownHostsError.value)
+const displayTitle = computed({
+    get: () => props.readOnly ? (props.sharedState?.title ?? '') : titleDraft.value,
+    set: (value: string) => { if (!props.readOnly) titleDraft.value = value },
+})
+const displaySaving = computed(() => props.readOnly ? !!props.sharedState?.saving : saving.value)
+const displayTitleStatus = computed(() => props.readOnly ? (props.sharedState?.titleStatus ?? '') : titleStatus.value)
+const displayTitleStatusOk = computed(() => props.readOnly ? !!props.sharedState?.titleStatusOk : titleStatusOk.value)
+
+watch([draftTheme, draftLang, systemResolved, titleDraft, saving, titleStatus, titleStatusOk,
+    knownHosts, knownHostsLoading, knownHostsError], () => {
+    if (props.readOnly) return
+    emit('share-state', {
+        tokenPresent: !!token,
+        knownHosts: knownHosts.value.map((h) => ({ addr: h.addr, keyType: h.key_type, fingerprint: h.fingerprint })),
+        knownHostsLoading: knownHostsLoading.value, knownHostsError: !!knownHostsError.value,
+        theme: draftTheme.value, language: draftLang.value, systemTheme: systemResolved.value,
+        title: titleDraft.value, saving: saving.value, titleStatus: titleStatus.value, titleStatusOk: titleStatusOk.value,
+    })
+}, { immediate: true, deep: true })
 
 // 抽屉由 App 在打开时挂载、关闭即卸载,所以"每次打开"就是"每次挂载":
 // 拉取服务端当前标题作为草稿,并加载已知主机密钥;标题拉取失败静默(按未设置处理)。
 onMounted(async () => {
+    if (props.readOnly) return
     titleDraft.value = ''
     initialTitle.value = ''
     titleStatus.value = ''
@@ -237,7 +271,7 @@ onMounted(async () => {
 // 确定:标题有改动才写服务端(失败留在抽屉里显示原因,不关闭),
 // 主题/语言草稿有变化才上报,全部成功后再关闭。
 async function confirm() {
-    if (saving.value) return
+    if (props.readOnly || saving.value) return
     const nextTitle = titleDraft.value.trim()
     if (nextTitle !== initialTitle.value) {
         saving.value = true

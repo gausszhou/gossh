@@ -168,13 +168,14 @@ const messages: Record<Lang, Record<string, string>> = {
         // ── 屏幕分享(WebRTC) ──
         'share.title': '分享终端画面',
         'share.start': '开始分享',
+        'share.syncHint': '分享将发送所有打开的终端内容和普通输入内容，请先检查敏感信息。密码和密钥字段会遮盖。',
         'share.stop': '停止分享',
         'share.copyLink': '复制链接',
         'share.copyFailed': '复制失败',
         'share.waiting': '等待观看者打开链接…',
         'share.waitingHint': '链接 %s 内有效;观看者打开后开始推送画面',
         'share.connected': '观看者已连接',
-        'share.connectedHint': '正在向对方发送当前标签页的画面',
+        'share.connectedHint': '正在向对方同步界面与所有打开的终端；终端图片不会共享',
         'share.signalClosed': '分享已结束或连接已断开',
         'share.connectionFailed': '与观看者的连接已断开',
         'share.startFailed': '开始分享失败',
@@ -189,7 +190,7 @@ const messages: Record<Lang, Record<string, string>> = {
         'share.viewerEnded': '分享已结束',
         'share.viewerExpired': '分享已过期或不存在',
         'share.viewerFailed': '连接失败',
-        'share.viewerHint': '只读观看:你看到的是对方当前标签页的画面',
+        'share.viewerHint': '只读观看:跟随分享者的界面和活动页签；终端图片不会显示',
     },
     en: {
         // ── Generic ──
@@ -352,13 +353,14 @@ const messages: Record<Lang, Record<string, string>> = {
         // ── Screen share (WebRTC) ──
         'share.title': 'Share terminal view',
         'share.start': 'Start sharing',
+        'share.syncHint': 'Sharing sends all open terminal contents and ordinary input fields. Check for sensitive information first. Password and key fields are masked.',
         'share.stop': 'Stop sharing',
         'share.copyLink': 'Copy link',
         'share.copyFailed': 'Copy failed',
         'share.waiting': 'Waiting for the viewer to open the link…',
         'share.waitingHint': 'The link is valid for %s; the stream starts once the viewer joins',
         'share.connected': 'Viewer connected',
-        'share.connectedHint': 'Streaming the current tab to the viewer',
+        'share.connectedHint': 'Sharing the interface and all open terminals; terminal images are not shared',
         'share.signalClosed': 'Sharing ended or the connection was lost',
         'share.connectionFailed': 'The connection to the viewer was lost',
         'share.startFailed': 'Failed to start sharing',
@@ -373,7 +375,7 @@ const messages: Record<Lang, Record<string, string>> = {
         'share.viewerEnded': 'Sharing ended',
         'share.viewerExpired': 'This share has expired or does not exist',
         'share.viewerFailed': 'Connection failed',
-        'share.viewerHint': 'Read-only view: you are watching the sharer\'s current tab',
+        'share.viewerHint': 'Read-only view: follows the sharer\'s interface and active tab; terminal images are not shown',
     },
 }
 

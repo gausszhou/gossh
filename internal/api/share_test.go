@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -13,10 +14,37 @@ import (
 	"github.com/coder/websocket"
 )
 
-// Tests for screen sharing: the server only relays WebRTC signaling. The
-// publisher creates a share with the access token, the viewer joins with a
-// one-time code, and the server forwards SDP/ICE between them without
-// looking at the payload.
+// Share tests exercise the one-way state relay and viewer authorization.
+
+func TestShareExpiryRacesViewerAttach(t *testing.T) {
+	for i := 0; i < 200; i++ {
+		r := newShareRegistry()
+		s := &share{id: "test", registry: r, expiresAt: time.Now().Add(time.Minute), viewerClaimed: true}
+		r.shares[s.id] = s
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			s.expire()
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			s.attachViewer(nil)
+		}()
+		close(start)
+		wg.Wait()
+		s.mu.Lock()
+		used, closed := s.used, s.closed
+		s.mu.Unlock()
+		if used && closed {
+			t.Fatal("expiry closed a share after a viewer attached")
+		}
+		s.end()
+	}
+}
 
 func newShareTestServer(t *testing.T, modify func(*Options)) (*httptest.Server, *Server) {
 	t.Helper()
@@ -57,83 +85,164 @@ func dialShare(t *testing.T, ts *httptest.Server, path string) *websocket.Conn {
 	return conn
 }
 
-// TestShareSignalingRelaysBetweenPublisherAndViewer is the happy path: the
-// publisher's offer reaches the viewer and the viewer's answer comes back,
-// byte for byte, with the viewer-joined notice in between.
-func TestShareSignalingRelaysBetweenPublisherAndViewer(t *testing.T) {
+func readyShareViewer(t *testing.T, view *websocket.Conn) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, data, err := view.Read(ctx)
+	if err != nil {
+		t.Fatalf("read welcome: %s", err)
+	}
+	var msg struct {
+		Type   string `json:"type"`
+		Resume string `json:"resume"`
+	}
+	if json.Unmarshal(data, &msg) != nil || msg.Type != "welcome" || msg.Resume == "" {
+		t.Fatalf("invalid welcome: %s", data)
+	}
+	if err := view.Write(ctx, websocket.MessageText, []byte(`{"v":1,"type":"ready"}`)); err != nil {
+		t.Fatal(err)
+	}
+	return msg.Resume
+}
+
+func readShareGeneration(t *testing.T, pub *websocket.Conn) uint64 {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, data, err := pub.Read(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var msg struct {
+		Type       string `json:"type"`
+		Generation uint64 `json:"generation"`
+	}
+	if json.Unmarshal(data, &msg) != nil || msg.Type != "viewer-ready" || msg.Generation == 0 {
+		t.Fatalf("invalid viewer-ready: %s", data)
+	}
+	return msg.Generation
+}
+
+func sendShareSnapshot(t *testing.T, pub, view *websocket.Conn, gen uint64) {
+	t.Helper()
+	payload := []byte(`{"ui":null,"terminals":{}}`)
+	messages := []map[string]interface{}{
+		{"v": 1, "type": "snapshot-begin", "generation": gen, "seq": 0, "chunks": 1, "bytes": len(payload)},
+		{"v": 1, "type": "snapshot-chunk", "generation": gen, "index": 0, "data": base64.StdEncoding.EncodeToString(payload)},
+		{"v": 1, "type": "snapshot-end", "generation": gen, "seq": 0},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, msg := range messages {
+		data, _ := json.Marshal(msg)
+		if err := pub.Write(ctx, websocket.MessageText, data); err != nil {
+			t.Fatal(err)
+		}
+		if _, got, err := view.Read(ctx); err != nil || string(got) != string(data) {
+			t.Fatalf("snapshot relay: got %s, err %v", got, err)
+		}
+	}
+}
+
+func TestShareStateRelayAndResume(t *testing.T) {
 	ts, _ := newShareTestServer(t, nil)
 	id, code := createShareForTest(t, ts)
 
 	pub := dialShare(t, ts, "/share/publish?id="+id+"&token="+testToken)
 	view := dialShare(t, ts, "/share/watch?code="+code)
 
-	// The publisher is told the viewer joined, which is what triggers the
-	// offer. The notice is a text control message, not relayed payload.
+	resume := readyShareViewer(t, view)
+	gen := readShareGeneration(t, pub)
+	sendShareSnapshot(t, pub, view, gen)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	typ, data, err := pub.Read(ctx)
-	if err != nil {
-		t.Fatalf("read viewer-joined: %s", err)
-	}
-	if typ != websocket.MessageText || !strings.Contains(string(data), "viewer-joined") {
-		t.Fatalf("viewer-joined notice = %q (%v), want a text message", data, typ)
-	}
-
-	offer := `{"sdp":{"type":"offer","sdp":"v=0 fake offer"}}`
-	if err := pub.Write(ctx, websocket.MessageText, []byte(offer)); err != nil {
-		t.Fatalf("write offer: %s", err)
+	payload, _ := json.Marshal(map[string]interface{}{"v": 1, "type": "delta", "generation": gen, "seq": 1, "changes": []interface{}{map[string]string{"kind": "terminal-remove", "id": "one"}}})
+	if err := pub.Write(ctx, websocket.MessageText, payload); err != nil {
+		t.Fatalf("write delta: %s", err)
 	}
 	_, got, err := view.Read(ctx)
 	if err != nil {
-		t.Fatalf("viewer read offer: %s", err)
+		t.Fatalf("viewer read delta: %s", err)
 	}
-	if string(got) != offer {
-		t.Fatalf("viewer received %q, want %q", got, offer)
+	if string(got) != string(payload) {
+		t.Fatalf("viewer received %q, want %q", got, payload)
 	}
-
-	answer := `{"sdp":{"type":"answer","sdp":"v=0 fake answer"}}`
-	if err := view.Write(ctx, websocket.MessageText, []byte(answer)); err != nil {
-		t.Fatalf("write answer: %s", err)
+	_ = view.CloseNow()
+	// Wait for the server to detach before testing the resume handshake.
+	deadline := time.Now().Add(5 * time.Second)
+	var resumed *websocket.Conn
+	for time.Now().Before(deadline) {
+		url := "ws" + strings.TrimPrefix(ts.URL, "http") + "/share/watch?resume=" + resume
+		resumed, _, err = websocket.Dial(ctx, url, nil)
+		if err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	_, got, err = pub.Read(ctx)
 	if err != nil {
-		t.Fatalf("publisher read answer: %s", err)
+		t.Fatalf("resume: %s", err)
 	}
-	if string(got) != answer {
-		t.Fatalf("publisher received %q, want %q", got, answer)
+	defer resumed.CloseNow()
+	if got := readyShareViewer(t, resumed); got != resume {
+		t.Fatal("resume credential changed")
+	}
+	if next := readShareGeneration(t, pub); next <= gen {
+		t.Fatalf("generation %d after %d", next, gen)
 	}
 }
 
 // TestShareSignalingViewerFirst: the viewer may open the link before the
 // publisher's signaling socket connects. The publisher must still receive
 // the viewer-joined notice, and signaling must relay in both directions.
-func TestShareSignalingViewerFirst(t *testing.T) {
+func TestShareViewerFirst(t *testing.T) {
 	ts, _ := newShareTestServer(t, nil)
 	id, code := createShareForTest(t, ts)
 
 	view := dialShare(t, ts, "/share/watch?code="+code)
+	readyShareViewer(t, view)
 	pub := dialShare(t, ts, "/share/publish?id="+id+"&token="+testToken)
+	readShareGeneration(t, pub)
+}
 
+func TestShareViewerCannotSendInput(t *testing.T) {
+	ts, _ := newShareTestServer(t, nil)
+	id, code := createShareForTest(t, ts)
+	pub := dialShare(t, ts, "/share/publish?id="+id+"&token="+testToken)
+	view := dialShare(t, ts, "/share/watch?code="+code)
+	readyShareViewer(t, view)
+	readShareGeneration(t, pub)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := view.Write(ctx, websocket.MessageText, []byte(`{"v":1,"type":"input","data":"id"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := view.Read(ctx); err == nil {
+		t.Fatal("viewer sending an application message must be disconnected")
+	}
+}
+
+func TestShareInvalidSequenceClosesBothSides(t *testing.T) {
+	ts, _ := newShareTestServer(t, nil)
+	id, code := createShareForTest(t, ts)
+	pub := dialShare(t, ts, "/share/publish?id="+id+"&token="+testToken)
+	view := dialShare(t, ts, "/share/watch?code="+code)
+	readyShareViewer(t, view)
+	gen := readShareGeneration(t, pub)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	typ, data, err := pub.Read(ctx)
-	if err != nil {
-		t.Fatalf("read viewer-joined: %s", err)
+	data, _ := json.Marshal(map[string]interface{}{
+		"v": 1, "type": "delta", "generation": gen, "seq": 1,
+		"changes": []interface{}{map[string]string{"kind": "terminal-remove", "id": "one"}},
+	})
+	if err := pub.Write(ctx, websocket.MessageText, data); err != nil {
+		t.Fatal(err)
 	}
-	if typ != websocket.MessageText || !strings.Contains(string(data), "viewer-joined") {
-		t.Fatalf("viewer-joined notice = %q (%v), want a text message", data, typ)
+	if _, _, err := view.Read(ctx); err == nil {
+		t.Fatal("invalid delta must not reach viewer")
 	}
-
-	offer := `{"sdp":{"type":"offer","sdp":"v=0 viewer-first"}}`
-	if err := pub.Write(ctx, websocket.MessageText, []byte(offer)); err != nil {
-		t.Fatalf("write offer: %s", err)
-	}
-	_, got, err := view.Read(ctx)
-	if err != nil {
-		t.Fatalf("viewer read offer: %s", err)
-	}
-	if string(got) != offer {
-		t.Fatalf("viewer received %q, want %q", got, offer)
+	if _, _, err := pub.Read(ctx); err == nil {
+		t.Fatal("invalid sequence must terminate the share")
 	}
 }
 
@@ -146,23 +255,23 @@ func TestShareSurvivesTTLAfterViewerJoins(t *testing.T) {
 	id, code := createShareForTest(t, ts)
 	pub := dialShare(t, ts, "/share/publish?id="+id+"&token="+testToken)
 	view := dialShare(t, ts, "/share/watch?code="+code)
+	readyShareViewer(t, view)
+	gen := readShareGeneration(t, pub)
+	sendShareSnapshot(t, pub, view, gen)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, _, err := pub.Read(ctx); err != nil {
-		t.Fatalf("read viewer-joined: %s", err)
-	}
 	time.Sleep(350 * time.Millisecond)
 
-	offer := `{"sdp":{"type":"offer","sdp":"v=0 after ttl"}}`
-	if err := pub.Write(ctx, websocket.MessageText, []byte(offer)); err != nil {
+	offer, _ := json.Marshal(map[string]interface{}{"v": 1, "type": "delta", "generation": gen, "seq": 1, "changes": []interface{}{map[string]string{"kind": "terminal-remove", "id": "one"}}})
+	if err := pub.Write(ctx, websocket.MessageText, offer); err != nil {
 		t.Fatalf("write offer after ttl: %s", err)
 	}
 	_, got, err := view.Read(ctx)
 	if err != nil {
 		t.Fatalf("viewer read after ttl: %s", err)
 	}
-	if string(got) != offer {
+	if string(got) != string(offer) {
 		t.Fatalf("viewer received %q, want %q", got, offer)
 	}
 }
@@ -320,13 +429,8 @@ func TestDeleteShareEndsSignaling(t *testing.T) {
 
 	pub := dialShare(t, ts, "/share/publish?id="+id+"&token="+testToken)
 	view := dialShare(t, ts, "/share/watch?code="+code)
-
-	// Wait until the viewer has joined so both sockets are live.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if _, _, err := pub.Read(ctx); err != nil {
-		t.Fatalf("read viewer-joined: %s", err)
-	}
+	readyShareViewer(t, view)
+	readShareGeneration(t, pub)
 
 	resp := doReq(t, ts, http.MethodDelete, "/api/shares/"+id, "")
 	resp.Body.Close()

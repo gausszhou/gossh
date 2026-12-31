@@ -1,5 +1,7 @@
 # 屏幕分享:浏览器间 P2P 画面流,服务端只中继信令
 
+状态：已由 [ADR-0010](0010-screen-share-state-sync.md) 取代；以下保留历史决策。
+
 在 `gossh serve` / `gossh app` 的界面里,把当前标签页的**画面**分享给一位观看者。
 媒体不经过 gossh 服务端:两个浏览器之间 WebRTC 直连,服务端只转发 SDP/ICE。
 

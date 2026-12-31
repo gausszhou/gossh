@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { loadTsModule } from './ts-module.mjs'
 
-const { isViewerJoined, parseShareSignal, shareLink, shareCodeFromHash, signalingURL } = await loadTsModule('../src/utils/share.ts')
+const { isViewerJoined, decodeShareFrame, parseShareSize, shareLink, shareCodeFromHash, signalingURL } = await loadTsModule('../src/utils/share.ts')
 
 // 观看者就位控制消息:只认这一种 JSON 文本,其余一律当信令处理。
 assert.equal(isViewerJoined('{"type":"viewer-joined"}'), true)
@@ -9,16 +9,12 @@ assert.equal(isViewerJoined('{"type":"other"}'), false)
 assert.equal(isViewerJoined('not json'), false)
 assert.equal(isViewerJoined(''), false)
 
-// 信令解析:只接受 JSON 对象,非对象/坏 JSON 一律忽略。
-assert.deepEqual(parseShareSignal('{"candidate":{"candidate":"candidate:1"}}'), {
-    candidate: { candidate: 'candidate:1' },
-})
-assert.deepEqual(parseShareSignal('{"sdp":{"type":"offer","sdp":"v=0"}}'), {
-    sdp: { type: 'offer', sdp: 'v=0' },
-})
-assert.equal(parseShareSignal('not json'), null)
-assert.equal(parseShareSignal('null'), null)
-assert.equal(parseShareSignal(''), null)
+// 遗留终端流草稿的帧解析；状态同步接入后由新协议测试替换。
+assert.equal(decodeShareFrame(new Uint8Array()), null)
+assert.deepEqual(decodeShareFrame(new Uint8Array([49, 65])), { type: 49, payload: new Uint8Array([65]) })
+assert.deepEqual(parseShareSize(new TextEncoder().encode('{"columns":80,"rows":24}')), { columns: 80, rows: 24 })
+assert.equal(parseShareSize(new TextEncoder().encode('{"columns":1,"rows":24}')), null)
+assert.equal(parseShareSize(new TextEncoder().encode('not json')), null)
 
 // 分享链接把一次性分享码放在片段里(不进服务端日志)。
 assert.equal(shareLink('http://127.0.0.1:8040', 'abc123'), 'http://127.0.0.1:8040/share#code=abc123')
