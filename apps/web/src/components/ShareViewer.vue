@@ -1,9 +1,5 @@
 <template>
   <div class="viewer">
-    <div class="viewer-bar">
-      <span>{{ t('share.viewerTitle') }}</span>
-      <span>{{ stateText }}</span>
-    </div>
     <div class="shared-app" inert>
       <aside v-if="ui && !ui.sidebarCollapsed" class="shared-sidebar" :style="{ width: `${ui.sidebarWidth}px` }">
         <HostList :hosts="ui.hosts" :shared-state="ui.hostList" read-only />
@@ -16,7 +12,10 @@
             <div :ref="(el) => setTerminalElement(id, el)" class="viewer-terminal"></div>
           </div>
           <div v-if="!terminalIds.length" class="viewer-placeholder">
-            {{ phase === 'error' ? t('share.viewerExpired') : t('share.viewerWaiting') }}
+            {{ phase === 'error' ? t('share.viewerExpired') : phase === 'ended' ? t('share.viewerEnded') : t('share.viewerWaiting') }}
+          </div>
+          <div v-else-if="phase !== 'connected'" class="viewer-status">
+            {{ phase === 'ended' ? t('share.viewerEnded') : phase === 'error' ? t('share.viewerFailed') : t('share.viewerWaiting') }}
           </div>
         </div>
       </div>
@@ -33,12 +32,11 @@
       <HostForwardsModal v-if="ui?.forwardsOpen" :host="viewerForwardHost"
         :shared-state="ui.forwardsDialog" read-only />
     </div>
-    <p class="viewer-hint">{{ t('share.viewerHint') }}</p>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
 import HostList from './HostList.vue'
@@ -64,21 +62,13 @@ const viewerForwardHost: Host = { id: '', name: '', address: '', user: '', crede
 const elements = new Map<string, HTMLElement>()
 const terminals = new Map<string, Terminal>()
 const pending = new Map<string, SharedTerminalSnapshot>()
+const writing = new Set<string>()
 let socket: WebSocket | null = null
 let resume = ''
 let retryTimer: ReturnType<typeof setTimeout> | null = null
 let retryUntil = 0
 let disposed = false
 let receiver = makeReceiver()
-
-const stateText = computed(() => {
-    switch (phase.value) {
-        case 'connected': return t('share.viewerConnected')
-        case 'ended': return t('share.viewerEnded')
-        case 'error': return t('share.viewerFailed')
-        default: return t('share.viewerWaiting')
-    }
-})
 
 function setTerminalElement(id: string, el: unknown): void {
     if (el instanceof HTMLElement) elements.set(id, el)
@@ -87,6 +77,7 @@ function setTerminalElement(id: string, el: unknown): void {
 
 function removeTerminal(id: string): void {
     pending.delete(id)
+    writing.delete(id)
     terminals.get(id)?.dispose()
     terminals.delete(id)
     elements.delete(id)
@@ -97,26 +88,39 @@ function removeTerminal(id: string): void {
 function applyTerminal(id: string, snapshot: SharedTerminalSnapshot): void {
     pending.set(id, snapshot)
     if (!terminalIds.value.includes(id)) terminalIds.value = [...terminalIds.value, id]
+    flushTerminal(id)
+}
+
+function flushTerminal(id: string): void {
     void nextTick(() => {
-        if (disposed || pending.get(id) !== snapshot) return
+        const snapshot = pending.get(id)
+        if (disposed || !snapshot || writing.has(id)) return
         const el = elements.get(id)
         if (!el) return
-        removeTerminal(id)
-        elements.set(id, el)
-        const term = new Terminal({
-            cols: snapshot.columns,
-            rows: snapshot.rows,
-            scrollback: 1000,
-            disableStdin: true,
-            cursorBlink: false,
-            fontSize: 14,
-            fontFamily: 'Menlo, Monaco, Consolas, "DejaVu Sans Mono", monospace',
-        })
-        terminals.set(id, term)
-        term.open(el)
+        let term = terminals.get(id)
+        if (!term) {
+            term = new Terminal({
+                cols: snapshot.columns,
+                rows: snapshot.rows,
+                scrollback: 1000,
+                disableStdin: true,
+                cursorBlink: false,
+                fontSize: 14,
+                fontFamily: 'Menlo, Monaco, Consolas, "DejaVu Sans Mono", monospace',
+            })
+            terminals.set(id, term)
+            term.open(el)
+        } else {
+            term.reset()
+            term.resize(snapshot.columns, snapshot.rows)
+        }
+        writing.add(id)
         term.write(snapshot.serialized, () => {
             if (terminals.get(id) !== term) return
+            writing.delete(id)
             term.scrollToLine(Math.max(0, term.buffer.active.baseY - snapshot.scrollOffset))
+            if (pending.get(id) === snapshot) pending.delete(id)
+            else flushTerminal(id)
         })
     })
 }
@@ -207,7 +211,6 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .viewer { display: flex; flex-direction: column; height: 100vh; background: var(--bg-app); color: var(--fg); }
-.viewer-bar { display: flex; gap: 12px; padding: 8px 14px; background: var(--bg-bar); border-bottom: 1px solid var(--bg-bar-border); }
 .shared-app { position: relative; display: flex; flex: 1; min-height: 0; overflow: hidden; }
 .shared-sidebar { flex: 0 0 auto; max-width: 60%; background: var(--bg-bar); border-right: 1px solid var(--bg-bar-border); overflow: hidden; }
 .shared-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
@@ -216,5 +219,5 @@ onBeforeUnmount(() => {
 .viewer-pane-label { padding: 4px 8px; color: var(--fg-muted); }
 .viewer-terminal { overflow: auto; padding: 8px; pointer-events: none; }
 .viewer-placeholder { margin: auto; padding: 24px; color: var(--fg-dim); }
-.viewer-hint { margin: 0; padding: 8px 14px; background: var(--bg-bar); font-size: 11px; color: var(--fg-muted); }
+.viewer-status { position: absolute; top: 12px; right: 12px; padding: 8px 12px; background: var(--bg-bar); color: var(--fg); }
 </style>
